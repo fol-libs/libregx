@@ -1,0 +1,274 @@
+// Explicit-stack bounded backtracker for backreferences, lookarounds, atomic groups, and possessives.
+
+con BT_MAX_STEPS: int = 2000000;
+con BT_MAX_DEPTH: int = 64;
+
+typ BtChoice: rec = {
+    pc: int,
+    pos: int,
+    undo_len: int,
+};
+
+typ BtUndo: rec = {
+    is_loop: bol,
+    idx: int,
+    old_val: int,
+};
+
+fun match_backref(
+    bytes[bor]: vec[u8],
+    pos: int,
+    g_start: int,
+    g_end: int,
+    ci: bol,
+    unicode: bol,
+): int = {
+    if (g_start < 0 or g_end < 0 or g_end < g_start) { return -1; };
+    var n: int = .len(bytes);
+    if (not ci) {
+        var glen: int = g_end - g_start;
+        if (pos + glen > n) { return -1; };
+        var[mut] i: int = 0;
+        while (i < glen) {
+            if (bytes[g_start + i] != bytes[pos + i]) { return -1; };
+            i = i + 1;
+        };
+        return pos + glen;
+    };
+    var[mut] gi: int = g_start;
+    var[mut] si: int = pos;
+    while (gi < g_end) {
+        if (si >= n) { return -1; };
+        var gc: utf8::Utf8Char = utf8::decode_at(bytes, gi);
+        var sc: utf8::Utf8Char = utf8::decode_at(bytes, si);
+        if (not utf8::chars_eq_ci(gc.cp, sc.cp, unicode)) { return -1; };
+        gi = gi + gc.width;
+        si = si + sc.width;
+    };
+    return si;
+};
+
+pro unwind_undos(
+    undos[mut, bor]: vec[BtUndo],
+    target_len: int,
+    slots[mut, bor]: vec[int],
+    loop_pos[mut, bor]: vec[int],
+): non = {
+    while (.len(undos) > target_len) {
+        var u_opt: opt[BtUndo] = undos.pop();
+        when(u_opt) {
+            on(u) {
+                if (u.is_loop) { loop_pos[u.idx] = u.old_val; }
+                else { slots[u.idx] = u.old_val; };
+            }
+            * { }
+        };
+    };
+    return;
+};
+
+pro commit_slot_diff(
+    slots[mut, bor]: vec[int],
+    updated[bor]: vec[int],
+    undos[mut, bor]: vec[BtUndo],
+): non = {
+    var[mut] i: int = 0;
+    var n: int = .len(slots);
+    while (i < n) {
+        if (slots[i] != updated[i]) {
+            undos.push({ is_loop = false, idx = i, old_val = slots[i] });
+            slots[i] = updated[i];
+        };
+        i = i + 1;
+    };
+    return;
+};
+
+// Execute from (start_pc, start_pos); if `require_end >= 0`, only accept at `pos == require_end`.
+pro bt_exec(
+    prog[bor]: nfa::Program,
+    bytes[bor]: vec[u8],
+    start_pos: int,
+    start_pc: int,
+    slots[mut, bor]: vec[int],
+    require_end: int,
+    depth: int,
+): int = {
+    if (depth > BT_MAX_DEPTH) { return -1; };
+    var n: int = .len(bytes);
+    var[mut] loop_pos: vec[int] = make_slots(prog.loop_count);
+    var[mut] choices: vec[BtChoice] = {};
+    var[mut] undos: vec[BtUndo] = {};
+
+    var[mut] pc: int = start_pc;
+    var[mut] pos: int = start_pos;
+    var[mut] steps: int = 0;
+
+    while (true) {
+        steps = steps + 1;
+        if (steps > BT_MAX_STEPS) { return -1; };
+
+        var[mut] failed: bol = false;
+        if (pc < 0 or pc >= .len(prog.insts)) {
+            failed = true;
+        } else {
+            var ins: nfa::Inst = prog.insts[pc];
+            if (ins.op == nfa::OP_MATCH) {
+                if (require_end < 0 or pos == require_end) { return pos; };
+                failed = true;
+            } else if (ins.op == nfa::OP_JMP) {
+                pc = ins.out1;
+            } else if (ins.op == nfa::OP_SPLIT) {
+                choices.push({ pc = ins.out2, pos = pos, undo_len = .len(undos) });
+                pc = ins.out1;
+            } else if (ins.op == nfa::OP_SAVE) {
+                if (ins.arg1 < .len(slots)) {
+                    undos.push({ is_loop = false, idx = ins.arg1, old_val = slots[ins.arg1] });
+                    slots[ins.arg1] = pos;
+                };
+                pc = pc + 1;
+            } else if (ins.op == nfa::OP_ASSERT) {
+                if (eval_assert(ins.arg1, bytes, pos)) { pc = pc + 1; }
+                else { failed = true; };
+            } else if (ins.op == nfa::OP_LOOP_ENTER) {
+                undos.push({ is_loop = true, idx = ins.arg1, old_val = loop_pos[ins.arg1] });
+                loop_pos[ins.arg1] = pos;
+                pc = pc + 1;
+            } else if (ins.op == nfa::OP_LOOP_CHECK) {
+                if (loop_pos[ins.arg1] == pos) { failed = true; }
+                else { pc = pc + 1; };
+            } else if (ins.op == nfa::OP_BACKREF) {
+                var gid: int = ins.arg1;
+                var gs: int = slots[gid * 2];
+                var ge: int = slots[gid * 2 + 1];
+                var ci: bol = .bit_and(ins.arg2, 1) != 0;
+                var uni: bol = .bit_and(ins.arg2, 2) != 0;
+                var next_p: int = match_backref(bytes, pos, gs, ge, ci, uni);
+                if (next_p >= 0) {
+                    pos = next_p;
+                    pc = pc + 1;
+                } else {
+                    failed = true;
+                };
+            } else if (ins.op == nfa::OP_ATOMIC) {
+                var sub: nfa::SubProg = prog.sub_progs[ins.arg1];
+                var[mut] sub_slots: vec[int] = slots;
+                var res: int = bt_exec(prog, bytes, pos, sub.start_pc, [mut, bor]sub_slots, -1, depth + 1);
+                if (res >= 0) {
+                    commit_slot_diff(slots, [bor]sub_slots, [mut, bor]undos);
+                    pos = res;
+                    pc = pc + 1;
+                } else {
+                    failed = true;
+                };
+            } else if (ins.op == nfa::OP_LOOK) {
+                var lkind: int = ins.arg1;
+                var sub: nfa::SubProg = prog.sub_progs[ins.arg2];
+                if (lkind == ast::LOOK_POS_AHEAD or lkind == ast::LOOK_NEG_AHEAD) {
+                    var[mut] sub_slots: vec[int] = slots;
+                    var res: int = bt_exec(prog, bytes, pos, sub.start_pc, [mut, bor]sub_slots, -1, depth + 1);
+                    if (lkind == ast::LOOK_POS_AHEAD) {
+                        if (res >= 0) {
+                            commit_slot_diff(slots, [bor]sub_slots, [mut, bor]undos);
+                            pc = pc + 1;
+                        } else {
+                            failed = true;
+                        };
+                    } else {
+                        if (res < 0) { pc = pc + 1; } else { failed = true; };
+                    };
+                } else {
+                    var hi_s: int = pos - sub.min_bytes;
+                    var[mut] lo_s: int = 0;
+                    if (sub.max_bytes >= 0 and pos - sub.max_bytes > 0) {
+                        lo_s = pos - sub.max_bytes;
+                    };
+                    var[mut] found: bol = false;
+                    var[mut] win_slots: vec[int] = slots;
+                    var[mut] s: int = lo_s;
+                    while (s <= hi_s) {
+                        if (utf8::is_char_boundary(bytes, s)) {
+                            var[mut] probe_slots: vec[int] = slots;
+                            var res: int = bt_exec(prog, bytes, s, sub.start_pc, [mut, bor]probe_slots, pos, depth + 1);
+                            if (res == pos) {
+                                found = true;
+                                win_slots = [mov]probe_slots;
+                                break;
+                            };
+                        };
+                        s = s + 1;
+                    };
+                    if (lkind == ast::LOOK_POS_BEHIND) {
+                        if (found) {
+                            commit_slot_diff(slots, [bor]win_slots, [mut, bor]undos);
+                            pc = pc + 1;
+                        } else {
+                            failed = true;
+                        };
+                    } else {
+                        if (not found) { pc = pc + 1; } else { failed = true; };
+                    };
+                };
+            } else {
+                if (pos >= n) {
+                    failed = true;
+                } else {
+                    var ch: utf8::Utf8Char = utf8::decode_at(bytes, pos);
+                    if (match_char_inst(prog, [bor]ins, ch.cp)) {
+                        pos = pos + ch.width;
+                        pc = pc + 1;
+                    } else {
+                        failed = true;
+                    };
+                };
+            };
+        };
+
+        if (failed) {
+            if (.len(choices) == 0) {
+                unwind_undos([mut, bor]undos, 0, slots, [mut, bor]loop_pos);
+                return -1;
+            };
+            var c_opt: opt[BtChoice] = choices.pop();
+            when(c_opt) {
+                on(ch_frame) {
+                    unwind_undos([mut, bor]undos, ch_frame.undo_len, slots, [mut, bor]loop_pos);
+                    pc = ch_frame.pc;
+                    pos = ch_frame.pos;
+                }
+                * { return -1; }
+            };
+        };
+    };
+    return -1;
+};
+
+pro[exp] bt_search(
+    prog[bor]: nfa::Program,
+    bytes[bor]: vec[u8],
+    start_pos: int,
+    anchored: bol,
+): MatchResult = {
+    var n: int = .len(bytes);
+    if (start_pos < 0 or start_pos > n or not utf8::is_char_boundary(bytes, start_pos)) { return no_match(); };
+    if (prog.info.anchored_start and start_pos > 0) { return no_match(); };
+    if (n - start_pos < prog.info.min_bytes) { return no_match(); };
+
+    var slot_count: int = (prog.capture_count + 1) * 2;
+    var[mut] pos: int = start_pos;
+    while (pos <= n) {
+        if (not anchored) {
+            var cand: int = find_candidate([bor]prog.info, bytes, pos);
+            if (cand < 0 or n - cand < prog.info.min_bytes) { return no_match(); };
+            pos = cand;
+        };
+        var[mut] slots: vec[int] = make_slots(slot_count);
+        var end_p: int = bt_exec(prog, bytes, pos, 0, [mut, bor]slots, -1, 0);
+        if (end_p >= 0) {
+            return { matched = true, slots = [mov]slots };
+        };
+        if (anchored or prog.info.anchored_start or pos >= n) { break; };
+        pos = utf8::next_pos(bytes, pos);
+    };
+    return no_match();
+};

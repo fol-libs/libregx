@@ -1,0 +1,246 @@
+// High-level Regex and RegexSet compilation, matching, capture extraction, and introspection.
+
+use std: pkg = {"std"};
+
+typ[exp] Options: rec = {
+    case_insensitive: bol,
+    multi_line: bol,
+    dot_all: bol,
+    extended: bol,
+    swap_greed: bol,
+    unicode: bol,
+};
+
+typ[exp] Match: rec = {
+    start: int,
+    end: int,
+    text: str,
+};
+
+typ[exp] Captures: rec = {
+    text: str,
+    slots: vec[int],
+};
+
+typ[exp] Regex: rec = {
+    prog: nfa::Program,
+};
+
+typ[exp] RegexSet: rec = {
+    items: vec[Regex],
+};
+
+fun[exp] default_options(): Options = {
+    return {
+        case_insensitive = false,
+        multi_line = false,
+        dot_all = false,
+        extended = false,
+        swap_greed = false,
+        unicode = true,
+    };
+};
+
+fun opts_to_flags(opts: Options): ast::Flags = {
+    return {
+        case_insensitive = opts.case_insensitive,
+        multi_line = opts.multi_line,
+        dot_all = opts.dot_all,
+        extended = opts.extended,
+        swap_greed = opts.swap_greed,
+        unicode = opts.unicode,
+    };
+};
+
+pro[exp] compile_with(pattern: str, opts: Options): Regex / ast::Error = {
+    var tree: ast::Ast = parse::parse_with(pattern, opts_to_flags(opts)) || report;
+    var prog: nfa::Program = nfa::compile([bor]tree) || report;
+    return { prog = [mov]prog };
+};
+
+pro[exp] compile(pattern: str): Regex / ast::Error = {
+    return compile_with(pattern, default_options()) || report;
+};
+
+pro[exp] is_match_at(re[bor]: Regex, text: str, start: int): bol = {
+    var bytes: vec[u8] = .str_bytes(text);
+    return vm::is_match([bor]re.prog, [bor]bytes, start, false);
+};
+
+pro[exp] is_match(re[bor]: Regex, text: str): bol = {
+    return is_match_at(re, text, 0);
+};
+
+pro[exp] is_full_match(re[bor]: Regex, text: str): bol = {
+    var bytes: vec[u8] = .str_bytes(text);
+    return vm::full_match([bor]re.prog, [bor]bytes);
+};
+
+fun match_from_slots(bytes[bor]: vec[u8], s: int, e: int): Match = {
+    return {
+        start = s,
+        end = e,
+        text = utf8::slice_str(bytes, s, e),
+    };
+};
+
+pro[exp] find_at(re[bor]: Regex, text: str, start: int): opt[Match] = {
+    var bytes: vec[u8] = .str_bytes(text);
+    var res: vm::MatchResult = vm::search([bor]re.prog, [bor]bytes, start, false, false);
+    if (not res.matched or .len(res.slots) < 2) { return nil; };
+    return match_from_slots([bor]bytes, res.slots[0], res.slots[1]);
+};
+
+pro[exp] find(re[bor]: Regex, text: str): opt[Match] = {
+    return find_at(re, text, 0);
+};
+
+pro[exp] find_all(re[bor]: Regex, text: str): vec[Match] = {
+    var bytes: vec[u8] = .str_bytes(text);
+    var n: int = .len(bytes);
+    var[mut] out: vec[Match] = {};
+    var[mut] pos: int = 0;
+    while (pos <= n) {
+        var res: vm::MatchResult = vm::search([bor]re.prog, [bor]bytes, pos, false, false);
+        if (not res.matched or .len(res.slots) < 2) { break; };
+        var s: int = res.slots[0];
+        var e: int = res.slots[1];
+        out.push(match_from_slots([bor]bytes, s, e));
+        if (e > s) {
+            pos = e;
+        } else {
+            if (e >= n) { break; };
+            pos = utf8::next_pos([bor]bytes, e);
+        };
+    };
+    return out;
+};
+
+pro[exp] captures_at(re[bor]: Regex, text: str, start: int): opt[Captures] = {
+    var bytes: vec[u8] = .str_bytes(text);
+    var res: vm::MatchResult = vm::search([bor]re.prog, [bor]bytes, start, false, true);
+    if (not res.matched) { return nil; };
+    return { text = text, slots = [mov]res.slots };
+};
+
+pro[exp] captures(re[bor]: Regex, text: str): opt[Captures] = {
+    return captures_at(re, text, 0);
+};
+
+pro[exp] captures_all(re[bor]: Regex, text: str): vec[Captures] = {
+    var bytes: vec[u8] = .str_bytes(text);
+    var n: int = .len(bytes);
+    var[mut] out: vec[Captures] = {};
+    var[mut] pos: int = 0;
+    while (pos <= n) {
+        var res: vm::MatchResult = vm::search([bor]re.prog, [bor]bytes, pos, false, true);
+        if (not res.matched or .len(res.slots) < 2) { break; };
+        var s: int = res.slots[0];
+        var e: int = res.slots[1];
+        out.push({ text = text, slots = [mov]res.slots });
+        if (e > s) {
+            pos = e;
+        } else {
+            if (e >= n) { break; };
+            pos = utf8::next_pos([bor]bytes, e);
+        };
+    };
+    return out;
+};
+
+fun[exp] cap_len(caps[bor]: Captures): int = {
+    return .len(caps.slots) / 2;
+};
+
+fun[exp] cap_get(caps[bor]: Captures, index: int): opt[Match] = {
+    var off: int = index * 2;
+    if (index < 0 or off + 1 >= .len(caps.slots)) { return nil; };
+    var s: int = caps.slots[off];
+    var e: int = caps.slots[off + 1];
+    if (s < 0 or e < s) { return nil; };
+    var bytes: vec[u8] = .str_bytes(caps.text);
+    return match_from_slots([bor]bytes, s, e);
+};
+
+fun[exp] cap_name(re[bor]: Regex, caps[bor]: Captures, name: str): opt[Match] = {
+    var gid: opt[int] = re.prog.named_groups.get(name);
+    when(gid) {
+        on(idx) { return cap_get(caps, idx); }
+        * { return nil; }
+    };
+};
+
+fun[exp] cap_text(caps[bor]: Captures, index: int): str = {
+    var m: opt[Match] = cap_get(caps, index);
+    when(m) {
+        on(found) { return found.text; }
+        * { return ""; }
+    };
+};
+
+fun[exp] cap_name_text(re[bor]: Regex, caps[bor]: Captures, name: str): str = {
+    var m: opt[Match] = cap_name(re, caps, name);
+    when(m) {
+        on(found) { return found.text; }
+        * { return ""; }
+    };
+};
+
+pro[exp] compile_set(patterns[bor]: vec[str]): RegexSet / ast::Error = {
+    var[mut] items: vec[Regex] = {};
+    var[mut] i: int = 0;
+    while (i < .len(patterns)) {
+        var r: Regex = compile(patterns[i]) || report;
+        items.push([mov]r);
+        i = i + 1;
+    };
+    return { items = [mov]items };
+};
+
+pro[exp] set_is_match(set[bor]: RegexSet, text: str): bol = {
+    var bytes: vec[u8] = .str_bytes(text);
+    var[mut] i: int = 0;
+    while (i < .len(set.items)) {
+        if (vm::is_match([bor]set.items[i].prog, [bor]bytes, 0, false)) { return true; };
+        i = i + 1;
+    };
+    return false;
+};
+
+pro[exp] set_matches(set[bor]: RegexSet, text: str): vec[int] = {
+    var bytes: vec[u8] = .str_bytes(text);
+    var[mut] out: vec[int] = {};
+    var[mut] i: int = 0;
+    while (i < .len(set.items)) {
+        if (vm::is_match([bor]set.items[i].prog, [bor]bytes, 0, false)) { out.push(i); };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun[exp] pattern_of(re[bor]: Regex): str = {
+    return re.prog.pattern;
+};
+
+fun[exp] capture_count(re[bor]: Regex): int = {
+    return re.prog.capture_count;
+};
+
+fun[exp] capture_names(re[bor]: Regex): vec[str] = {
+    return re.prog.group_names;
+};
+
+fun[exp] engine_name(re[bor]: Regex): str = {
+    if (re.prog.info.needs_backtrack) { return "backtrack"; };
+    if (not re.prog.info.has_complex_assert) { return "pike+dfa"; };
+    return "pike";
+};
+
+pro[exp] dump_ast(pattern: str): str / ast::Error = {
+    var tree: ast::Ast = parse::parse(pattern) || report;
+    return ast::dump([bor]tree);
+};
+
+pro[exp] dump_bytecode(re[bor]: Regex): str = {
+    return nfa::dump([bor]re.prog);
+};

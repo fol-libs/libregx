@@ -1,0 +1,320 @@
+// Linear-time Thompson/Pike VM with leftmost-first priority and capture tracking.
+
+typ Thread: rec = {
+    pc: int,
+    slots: vec[int],
+};
+
+typ ClosureFrame: rec = {
+    is_undo: bol,
+    pc: int,
+    slot: int,
+    old_val: int,
+};
+
+// Iterative epsilon-closure adding reachable waiting states in priority order.
+pro add_thread(
+    prog[bor]: nfa::Program,
+    bytes[bor]: vec[u8],
+    list[mut, bor]: vec[Thread],
+    visited[mut, bor]: vec[int],
+    gen: int,
+    start_pc: int,
+    pos: int,
+    slots_in[bor]: vec[int],
+    slot_count: int,
+): non = {
+    var[mut] slots: vec[int] = slots_in;
+    var[mut] stack: vec[ClosureFrame] = {
+        { is_undo = false, pc = start_pc, slot = -1, old_val = -1 }
+    };
+    while (.len(stack) > 0) {
+        var top_opt: opt[ClosureFrame] = stack.pop();
+        var[mut] f: ClosureFrame = { is_undo = false, pc = -1, slot = -1, old_val = -1 };
+        when(top_opt) { on(v) { f = v; } * {} };
+        if (f.is_undo) {
+            slots[f.slot] = f.old_val;
+        } else if (f.pc >= 0 and f.pc < .len(prog.insts) and visited[f.pc] != gen) {
+            visited[f.pc] = gen;
+            var ins: nfa::Inst = prog.insts[f.pc];
+            if (ins.op == nfa::OP_JMP) {
+                stack.push({ is_undo = false, pc = ins.out1, slot = -1, old_val = -1 });
+            } else if (ins.op == nfa::OP_SPLIT) {
+                stack.push({ is_undo = false, pc = ins.out2, slot = -1, old_val = -1 });
+                stack.push({ is_undo = false, pc = ins.out1, slot = -1, old_val = -1 });
+            } else if (ins.op == nfa::OP_SAVE) {
+                if (ins.arg1 < slot_count) {
+                    stack.push({ is_undo = true, pc = 0, slot = ins.arg1, old_val = slots[ins.arg1] });
+                    slots[ins.arg1] = pos;
+                };
+                stack.push({ is_undo = false, pc = f.pc + 1, slot = -1, old_val = -1 });
+            } else if (ins.op == nfa::OP_ASSERT) {
+                if (eval_assert(ins.arg1, bytes, pos)) {
+                    stack.push({ is_undo = false, pc = f.pc + 1, slot = -1, old_val = -1 });
+                };
+            } else if (ins.op == nfa::OP_LOOP_ENTER or ins.op == nfa::OP_LOOP_CHECK) {
+                stack.push({ is_undo = false, pc = f.pc + 1, slot = -1, old_val = -1 });
+            } else {
+                list.push({ pc = f.pc, slots = slots });
+            };
+        };
+    };
+    return;
+};
+
+pro[exp] pike_search(
+    prog[bor]: nfa::Program,
+    bytes[bor]: vec[u8],
+    start_pos: int,
+    anchored: bol,
+    want_captures: bol,
+): MatchResult = {
+    var n: int = .len(bytes);
+    if (start_pos < 0 or start_pos > n or not utf8::is_char_boundary(bytes, start_pos)) { return no_match(); };
+    if (prog.info.anchored_start and start_pos > 0) { return no_match(); };
+    if (n - start_pos < prog.info.min_bytes) { return no_match(); };
+
+    var[mut] slot_count: int = 2;
+    if (want_captures) { slot_count = (prog.capture_count + 1) * 2; };
+    var blank_slots: vec[int] = make_slots(slot_count);
+
+    var prog_len: int = .len(prog.insts);
+    var[mut] visited: vec[int] = {};
+    visited.reserve(prog_len);
+    var[mut] vi: int = 0;
+    while (vi < prog_len) { visited.push(0); vi = vi + 1; };
+
+    var[mut] clist: vec[Thread] = {};
+    var[mut] nlist: vec[Thread] = {};
+    var[mut] gen: int = 1;
+    var[mut] matched: bol = false;
+    var[mut] best_slots: vec[int] = {};
+
+    var[mut] pos: int = start_pos;
+    if (not anchored) {
+        var cand0: int = find_candidate([bor]prog.info, bytes, pos);
+        if (cand0 < 0 or n - cand0 < prog.info.min_bytes) { return no_match(); };
+        pos = cand0;
+    };
+
+    add_thread(prog, bytes, [mut, bor]clist, [mut, bor]visited, gen, 0, pos, [bor]blank_slots, slot_count);
+
+    while (true) {
+        if (.len(clist) == 0) {
+            if (matched or anchored or prog.info.anchored_start or pos >= n) { break; };
+        };
+
+        var[mut] ch: utf8::Utf8Char = { cp = -1, width = 0 };
+        var[mut] next_p: int = pos;
+        if (pos < n) {
+            ch = utf8::decode_at(bytes, pos);
+            next_p = pos + ch.width;
+        };
+
+        nlist.clear();
+        gen = gen + 1;
+        var cn: int = .len(clist);
+        var[mut] ti: int = 0;
+        while (ti < cn) {
+            var pc: int = clist[ti].pc;
+            var ins: nfa::Inst = prog.insts[pc];
+            if (ins.op == nfa::OP_MATCH) {
+                matched = true;
+                best_slots = clist[ti].slots;
+                break;
+            } else if (pos < n and match_char_inst(prog, [bor]ins, ch.cp)) {
+                add_thread(
+                    prog,
+                    bytes,
+                    [mut, bor]nlist,
+                    [mut, bor]visited,
+                    gen,
+                    pc + 1,
+                    next_p,
+                    [bor]clist[ti].slots,
+                    slot_count
+                );
+            };
+            ti = ti + 1;
+        };
+
+        if (pos >= n) { break; };
+        pos = next_p;
+        clist.clear();
+        var nn: int = .len(nlist);
+        var[mut] ni: int = 0;
+        while (ni < nn) {
+            clist.push(nlist[ni]);
+            ni = ni + 1;
+        };
+        if (not matched and not anchored and not prog.info.anchored_start) {
+            if (.len(clist) > 0) {
+                add_thread(prog, bytes, [mut, bor]clist, [mut, bor]visited, gen, 0, pos, [bor]blank_slots, slot_count);
+            } else {
+                var cand2: int = find_candidate([bor]prog.info, bytes, pos);
+                if (cand2 < 0 or n - cand2 < prog.info.min_bytes) { break; };
+                pos = cand2;
+                gen = gen + 1;
+                add_thread(prog, bytes, [mut, bor]clist, [mut, bor]visited, gen, 0, pos, [bor]blank_slots, slot_count);
+            };
+        };
+    };
+
+    if (not matched) { return no_match(); };
+    return { matched = true, slots = [mov]best_slots };
+};
+
+// Slot-free linear-time PikeVM check for fast boolean matching.
+pro add_pc_only(
+    prog[bor]: nfa::Program,
+    bytes[bor]: vec[u8],
+    list[mut, bor]: vec[int],
+    visited[mut, bor]: vec[int],
+    gen: int,
+    start_pc: int,
+    pos: int,
+): bol = {
+    var[mut] stack: vec[int] = { start_pc };
+    var[mut] hit: bol = false;
+    while (.len(stack) > 0) {
+        var top_opt: opt[int] = stack.pop();
+        var[mut] pc: int = -1;
+        when(top_opt) { on(v) { pc = v; } * {} };
+        if (pc >= 0 and pc < .len(prog.insts) and visited[pc] != gen) {
+            visited[pc] = gen;
+            var ins: nfa::Inst = prog.insts[pc];
+            if (ins.op == nfa::OP_MATCH) { hit = true; }
+            else if (ins.op == nfa::OP_JMP) { stack.push(ins.out1); }
+            else if (ins.op == nfa::OP_SPLIT) {
+                stack.push(ins.out2);
+                stack.push(ins.out1);
+            } else if (ins.op == nfa::OP_SAVE or ins.op == nfa::OP_LOOP_ENTER or ins.op == nfa::OP_LOOP_CHECK) {
+                stack.push(pc + 1);
+            } else if (ins.op == nfa::OP_ASSERT) {
+                if (eval_assert(ins.arg1, bytes, pos)) { stack.push(pc + 1); };
+            } else {
+                list.push(pc);
+            };
+        };
+    };
+    return hit;
+};
+
+pro[exp] pike_is_match(
+    prog[bor]: nfa::Program,
+    bytes[bor]: vec[u8],
+    start_pos: int,
+    anchored: bol,
+): bol = {
+    var n: int = .len(bytes);
+    if (start_pos < 0 or start_pos > n or not utf8::is_char_boundary(bytes, start_pos)) { return false; };
+    if (prog.info.anchored_start and start_pos > 0) { return false; };
+    if (n - start_pos < prog.info.min_bytes) { return false; };
+
+    var prog_len: int = .len(prog.insts);
+    var[mut] visited: vec[int] = {};
+    visited.reserve(prog_len);
+    var[mut] vi: int = 0;
+    while (vi < prog_len) { visited.push(0); vi = vi + 1; };
+
+    var[mut] clist: vec[int] = {};
+    var[mut] nlist: vec[int] = {};
+    var[mut] gen: int = 1;
+    var[mut] pos: int = start_pos;
+    if (not anchored) {
+        var cand0: int = find_candidate([bor]prog.info, bytes, pos);
+        if (cand0 < 0 or n - cand0 < prog.info.min_bytes) { return false; };
+        pos = cand0;
+    };
+    if (add_pc_only(prog, bytes, [mut, bor]clist, [mut, bor]visited, gen, 0, pos)) { return true; };
+
+    while (pos < n) {
+        if (.len(clist) == 0) {
+            if (anchored or prog.info.anchored_start) { return false; };
+            var cand: int = find_candidate([bor]prog.info, bytes, pos);
+            if (cand < 0 or n - cand < prog.info.min_bytes) { return false; };
+            pos = cand;
+            gen = gen + 1;
+            if (add_pc_only(prog, bytes, [mut, bor]clist, [mut, bor]visited, gen, 0, pos)) { return true; };
+        };
+        var ch: utf8::Utf8Char = utf8::decode_at(bytes, pos);
+        var next_p: int = pos + ch.width;
+        nlist.clear();
+        gen = gen + 1;
+        var cn: int = .len(clist);
+        var[mut] ti: int = 0;
+        while (ti < cn) {
+            var pc: int = clist[ti];
+            var ins: nfa::Inst = prog.insts[pc];
+            if (match_char_inst(prog, [bor]ins, ch.cp)) {
+                if (add_pc_only(prog, bytes, [mut, bor]nlist, [mut, bor]visited, gen, pc + 1, next_p)) {
+                    return true;
+                };
+            };
+            ti = ti + 1;
+        };
+        pos = next_p;
+        clist.clear();
+        var nn: int = .len(nlist);
+        var[mut] ni: int = 0;
+        while (ni < nn) { clist.push(nlist[ni]); ni = ni + 1; };
+        if (not anchored and not prog.info.anchored_start) {
+            if (.len(clist) > 0) {
+                if (add_pc_only(prog, bytes, [mut, bor]clist, [mut, bor]visited, gen, 0, pos)) { return true; };
+            } else {
+                var cand2: int = find_candidate([bor]prog.info, bytes, pos);
+                if (cand2 < 0 or n - cand2 < prog.info.min_bytes) { return false; };
+                pos = cand2;
+                gen = gen + 1;
+                if (add_pc_only(prog, bytes, [mut, bor]clist, [mut, bor]visited, gen, 0, pos)) { return true; };
+            };
+        };
+    };
+    return false;
+};
+
+pro[exp] pike_full_match(prog[bor]: nfa::Program, bytes[bor]: vec[u8]): bol = {
+    var n: int = .len(bytes);
+    if (n < prog.info.min_bytes) { return false; };
+    if (prog.info.max_bytes >= 0 and n > prog.info.max_bytes) { return false; };
+
+    var prog_len: int = .len(prog.insts);
+    var[mut] visited: vec[int] = {};
+    visited.reserve(prog_len);
+    var[mut] vi: int = 0;
+    while (vi < prog_len) { visited.push(0); vi = vi + 1; };
+
+    var[mut] clist: vec[int] = {};
+    var[mut] nlist: vec[int] = {};
+    var[mut] gen: int = 1;
+    var[mut] matched_here: bol = add_pc_only(prog, bytes, [mut, bor]clist, [mut, bor]visited, gen, 0, 0);
+    if (n == 0) { return matched_here; };
+
+    var[mut] pos: int = 0;
+    while (pos < n and .len(clist) > 0) {
+        var ch: utf8::Utf8Char = utf8::decode_at(bytes, pos);
+        var next_p: int = pos + ch.width;
+        nlist.clear();
+        gen = gen + 1;
+        matched_here = false;
+        var cn: int = .len(clist);
+        var[mut] ti: int = 0;
+        while (ti < cn) {
+            var pc: int = clist[ti];
+            var ins: nfa::Inst = prog.insts[pc];
+            if (match_char_inst(prog, [bor]ins, ch.cp)) {
+                if (add_pc_only(prog, bytes, [mut, bor]nlist, [mut, bor]visited, gen, pc + 1, next_p)) {
+                    matched_here = true;
+                };
+            };
+            ti = ti + 1;
+        };
+        pos = next_p;
+        if (pos == n) { return matched_here; };
+        clist.clear();
+        var nn: int = .len(nlist);
+        var[mut] ni: int = 0;
+        while (ni < nn) { clist.push(nlist[ni]); ni = ni + 1; };
+    };
+    return false;
+};

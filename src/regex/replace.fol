@@ -1,0 +1,267 @@
+// Replacement template expansion, closure replacement, splitting, escaping, and one-shot helpers.
+
+pro push_group_slice(
+    out[mut, bor]: vec[u8],
+    src[bor]: vec[u8],
+    slots[bor]: vec[int],
+    idx: int,
+): non = {
+    var off: int = idx * 2;
+    if (idx < 0 or off + 1 >= .len(slots)) { return; };
+    var s: int = slots[off];
+    var e: int = slots[off + 1];
+    if (s >= 0 and e >= s) {
+        utf8::push_slice(out, src, s, e);
+    };
+    return;
+};
+
+// Expand $$, $&, $`, $', $0..$N, $name, ${N}, and ${name} into `out`.
+pro[exp] expand_template(
+    re[bor]: Regex,
+    src[bor]: vec[u8],
+    slots[bor]: vec[int],
+    repl[bor]: vec[u8],
+    out[mut, bor]: vec[u8],
+): non = {
+    var rlen: int = .len(repl);
+    var slen: int = .len(src);
+    var group_max: int = .len(slots) / 2 - 1;
+    var[mut] i: int = 0;
+    while (i < rlen) {
+        var b: int = .widen(repl[i]);
+        if (b != 36 or i + 1 >= rlen) {
+            out.push(repl[i]);
+            i = i + 1;
+        } else {
+            var nb: int = .widen(repl[i + 1]);
+            if (nb == 36) {
+                out.push(36);
+                i = i + 2;
+            } else if (nb == 38) {
+                push_group_slice(out, src, slots, 0);
+                i = i + 2;
+            } else if (nb == 96) {
+                if (.len(slots) >= 2 and slots[0] >= 0) {
+                    utf8::push_slice(out, src, 0, slots[0]);
+                };
+                i = i + 2;
+            } else if (nb == 39) {
+                if (.len(slots) >= 2 and slots[1] >= 0) {
+                    utf8::push_slice(out, src, slots[1], slen);
+                };
+                i = i + 2;
+            } else if (nb == 123) {
+                var[mut] j: int = i + 2;
+                while (j < rlen and utf8::byte_at(repl, j) != 125) { j = j + 1; };
+                if (j >= rlen) {
+                    out.push(repl[i]);
+                    i = i + 1;
+                } else {
+                    var key: str = utf8::slice_str(repl, i + 2, j);
+                    var num: int = std::strn::to_int(key, -1);
+                    if (num >= 0 and .len(key) > 0 and utf8::is_ascii_digit(utf8::byte_at(repl, i + 2))) {
+                        push_group_slice(out, src, slots, num);
+                    } else {
+                        var gid: opt[int] = re.prog.named_groups.get(key);
+                        when(gid) {
+                            on(idx) { push_group_slice(out, src, slots, idx); }
+                            * { }
+                        };
+                    };
+                    i = j + 1;
+                };
+            } else if (utf8::is_ascii_digit(nb)) {
+                var[mut] j: int = i + 1;
+                var[mut] acc: int = 0;
+                var[mut] best_idx: int = -1;
+                var[mut] best_end: int = i + 1;
+                while (j < rlen and utf8::is_ascii_digit(.widen(repl[j]))) {
+                    acc = acc * 10 + (utf8::byte_at(repl, j) - 48);
+                    j = j + 1;
+                    if (acc <= group_max) {
+                        best_idx = acc;
+                        best_end = j;
+                    };
+                };
+                if (best_idx >= 0) {
+                    push_group_slice(out, src, slots, best_idx);
+                    i = best_end;
+                } else {
+                    i = j;
+                };
+            } else if (utf8::is_ascii_alpha(nb) or nb == 95) {
+                var[mut] j: int = i + 1;
+                while (j < rlen and utf8::is_ascii_word(.widen(repl[j]))) { j = j + 1; };
+                var name: str = utf8::slice_str(repl, i + 1, j);
+                var gid: opt[int] = re.prog.named_groups.get(name);
+                when(gid) {
+                    on(idx) { push_group_slice(out, src, slots, idx); }
+                    * { }
+                };
+                i = j;
+            } else {
+                out.push(repl[i]);
+                i = i + 1;
+            };
+        };
+    };
+    return;
+};
+
+pro[exp] replace_n(re[bor]: Regex, text: str, repl: str, limit: int): str = {
+    var src: vec[u8] = .str_bytes(text);
+    var rbytes: vec[u8] = .str_bytes(repl);
+    var n: int = .len(src);
+    var[mut] out: vec[u8] = {};
+    out.reserve(n);
+    var[mut] pos: int = 0;
+    var[mut] last_copy: int = 0;
+    var[mut] count: int = 0;
+
+    while (pos <= n) {
+        if (limit > 0 and count >= limit) { break; };
+        var res: vm::MatchResult = vm::search([bor]re.prog, [bor]src, pos, false, true);
+        if (not res.matched or .len(res.slots) < 2) { break; };
+        var s: int = res.slots[0];
+        var e: int = res.slots[1];
+        utf8::push_slice([mut, bor]out, [bor]src, last_copy, s);
+        expand_template(re, [bor]src, [bor]res.slots, [bor]rbytes, [mut, bor]out);
+        last_copy = e;
+        count = count + 1;
+        if (e > s) {
+            pos = e;
+        } else {
+            if (e >= n) { break; };
+            pos = utf8::next_pos([bor]src, e);
+        };
+    };
+    utf8::push_slice([mut, bor]out, [bor]src, last_copy, n);
+    return .str_from_bytes(out);
+};
+
+pro[exp] replace(re[bor]: Regex, text: str, repl: str): str = {
+    return replace_n(re, text, repl, 1);
+};
+
+pro[exp] replace_all(re[bor]: Regex, text: str, repl: str): str = {
+    return replace_n(re, text, repl, 0);
+};
+
+pro replace_with_n(
+    re[bor]: Regex,
+    text: str,
+    f: {fun (caps: Captures): str},
+    limit: int,
+): str = {
+    var src: vec[u8] = .str_bytes(text);
+    var n: int = .len(src);
+    var[mut] out: vec[u8] = {};
+    out.reserve(n);
+    var[mut] pos: int = 0;
+    var[mut] last_copy: int = 0;
+    var[mut] count: int = 0;
+
+    while (pos <= n) {
+        if (limit > 0 and count >= limit) { break; };
+        var res: vm::MatchResult = vm::search([bor]re.prog, [bor]src, pos, false, true);
+        if (not res.matched or .len(res.slots) < 2) { break; };
+        var s: int = res.slots[0];
+        var e: int = res.slots[1];
+        utf8::push_slice([mut, bor]out, [bor]src, last_copy, s);
+        var caps: Captures = { text = text, slots = [mov]res.slots };
+        var piece: str = f(caps);
+        utf8::push_str([mut, bor]out, piece);
+        last_copy = e;
+        count = count + 1;
+        if (e > s) {
+            pos = e;
+        } else {
+            if (e >= n) { break; };
+            pos = utf8::next_pos([bor]src, e);
+        };
+    };
+    utf8::push_slice([mut, bor]out, [bor]src, last_copy, n);
+    return .str_from_bytes(out);
+};
+
+pro[exp] replace_with(re[bor]: Regex, text: str, f: {fun (caps: Captures): str}): str = {
+    return replace_with_n(re, text, f, 1);
+};
+
+pro[exp] replace_all_with(re[bor]: Regex, text: str, f: {fun (caps: Captures): str}): str = {
+    return replace_with_n(re, text, f, 0);
+};
+
+pro[exp] split_n(re[bor]: Regex, text: str, limit: int): vec[str] = {
+    var src: vec[u8] = .str_bytes(text);
+    var n: int = .len(src);
+    var[mut] parts: vec[str] = {};
+    if (limit == 1) {
+        parts.push(text);
+        return parts;
+    };
+    var[mut] pos: int = 0;
+    var[mut] last_end: int = 0;
+    while (pos <= n) {
+        if (limit > 0 and .len(parts) + 1 >= limit) { break; };
+        var res: vm::MatchResult = vm::search([bor]re.prog, [bor]src, pos, false, false);
+        if (not res.matched or .len(res.slots) < 2) { break; };
+        var s: int = res.slots[0];
+        var e: int = res.slots[1];
+        parts.push(utf8::slice_str([bor]src, last_end, s));
+        last_end = e;
+        if (e > s) {
+            pos = e;
+        } else {
+            if (e >= n) { break; };
+            pos = utf8::next_pos([bor]src, e);
+        };
+    };
+    parts.push(utf8::slice_str([bor]src, last_end, n));
+    return parts;
+};
+
+pro[exp] split(re[bor]: Regex, text: str): vec[str] = {
+    return split_n(re, text, 0);
+};
+
+fun is_meta_byte(b: int): bol = {
+    return b == 92 or b == 46 or b == 43 or b == 42 or b == 63 or b == 40 or b == 41
+    or b == 124 or b == 91 or b == 93 or b == 123 or b == 125 or b == 94 or b == 36
+    or b == 35 or b == 45;
+};
+
+fun[exp] escape(literal: str): str = {
+    var raw: vec[u8] = .str_bytes(literal);
+    var[mut] out: vec[u8] = {};
+    out.reserve(.len(raw) + 8);
+    var[mut] i: int = 0;
+    while (i < .len(raw)) {
+        var b: int = .widen(raw[i]);
+        if (is_meta_byte(b)) { out.push(92); };
+        out.push(raw[i]);
+        i = i + 1;
+    };
+    return .str_from_bytes(out);
+};
+
+pro[exp] test(pattern: str, text: str): bol / ast::Error = {
+    var re: Regex = compile(pattern) || report;
+    return is_match([bor]re, text);
+};
+
+pro[exp] match_first(pattern: str, text: str): opt[Match] / ast::Error = {
+    var re: Regex = compile(pattern) || report;
+    return find([bor]re, text);
+};
+
+pro[exp] sub(pattern: str, text: str, repl: str): str / ast::Error = {
+    var re: Regex = compile(pattern) || report;
+    return replace([bor]re, text, repl);
+};
+
+pro[exp] sub_all(pattern: str, text: str, repl: str): str / ast::Error = {
+    var re: Regex = compile(pattern) || report;
+    return replace_all([bor]re, text, repl);
+};

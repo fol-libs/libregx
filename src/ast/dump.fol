@@ -1,0 +1,124 @@
+// Human-readable tree rendering of a parsed regex AST.
+
+fun anchor_name(kind: int): str = {
+    when(kind) {
+        case(ANCHOR_START_TEXT) { return "StartText"; }
+        case(ANCHOR_END_TEXT) { return "EndText"; }
+        case(ANCHOR_END_TEXT_NL) { return "EndTextNL"; }
+        case(ANCHOR_START_LINE) { return "StartLine"; }
+        case(ANCHOR_END_LINE) { return "EndLine"; }
+        case(ANCHOR_WORD) { return "Word"; }
+        case(ANCHOR_NON_WORD) { return "NonWord"; }
+        case(ANCHOR_ASCII_WORD) { return "AsciiWord"; }
+        case(ANCHOR_ASCII_NON_WORD) { return "AsciiNonWord"; }
+        * { return "Anchor"; }
+    };
+};
+
+fun look_name(kind: int): str = {
+    when(kind) {
+        case(LOOK_POS_AHEAD) { return "LookAhead(+)"; }
+        case(LOOK_NEG_AHEAD) { return "LookAhead(-)"; }
+        case(LOOK_POS_BEHIND) { return "LookBehind(+)"; }
+        case(LOOK_NEG_BEHIND) { return "LookBehind(-)"; }
+        * { return "Look"; }
+    };
+};
+
+fun mode_name(mode: int): str = {
+    when(mode) {
+        case(REP_GREEDY) { return "greedy"; }
+        case(REP_LAZY) { return "lazy"; }
+        case(REP_POSSESSIVE) { return "possessive"; }
+        * { return "greedy"; }
+    };
+};
+
+fun fmt_cp(cp: int): str = {
+    if (cp == 10) { return "\\n"; };
+    if (cp == 13) { return "\\r"; };
+    if (cp == 9) { return "\\t"; };
+    if (cp >= 32 and cp <= 126) { return utf8::encode_cp(cp); };
+    return "U+" + std::fmt::to_hex(cp);
+};
+
+pro dump_node(a[bor]: Ast, id: int, depth: int, out[mut, bor]: vec[u8]): non = {
+    if (id < 0 or id >= .len(a.nodes)) { return; };
+    var pad: str = std::strn::repeat("  ", depth);
+    var n: Node = a.nodes[id];
+    utf8::push_str(out, pad);
+    when(n.kind) {
+        case(NK_EMPTY) {
+            utf8::push_str(out, "Empty\n");
+        }
+        case(NK_CHAR) {
+            var[mut] tag: str = "Char('" + fmt_cp(n.val) + "')";
+            if (n.flag_i) { tag = tag + " [i]"; };
+            utf8::push_str(out, tag + "\n");
+        }
+        case(NK_ANY) {
+            if (n.val == 1) { utf8::push_str(out, "Any(dotall)\n"); }
+            else { utf8::push_str(out, "Any\n"); };
+        }
+        case(NK_CLASS) {
+            utf8::push_str(out, "Class(#" + std::fmt::int_to_str(n.val) + ")\n");
+        }
+        case(NK_ANCHOR) {
+            utf8::push_str(out, "Anchor(" + anchor_name(n.val) + ")\n");
+        }
+        case(NK_CONCAT) {
+            utf8::push_str(out, "Concat\n");
+            var[mut] i: int = 0;
+            while (i < .len(n.children)) {
+                dump_node(a, n.children[i], depth + 1, out);
+                i = i + 1;
+            };
+        }
+        case(NK_ALT) {
+            utf8::push_str(out, "Alt\n");
+            var[mut] i: int = 0;
+            while (i < .len(n.children)) {
+                dump_node(a, n.children[i], depth + 1, out);
+                i = i + 1;
+            };
+        }
+        case(NK_REPEAT) {
+            var[mut] hi: str = "inf";
+            if (n.max_rep >= 0) { hi = std::fmt::int_to_str(n.max_rep); };
+            utf8::push_str(
+                out,
+                "Repeat(" + std::fmt::int_to_str(n.min_rep) + ".." + hi + ", " + mode_name(n.mode) + ")\n"
+            );
+            dump_node(a, n.child, depth + 1, out);
+        }
+        case(NK_CAPTURE) {
+            var[mut] hdr: str = "Capture(#" + std::fmt::int_to_str(n.val);
+            if (.len(n.name) > 0) { hdr = hdr + " '" + n.name + "'"; };
+            utf8::push_str(out, hdr + ")\n");
+            dump_node(a, n.child, depth + 1, out);
+        }
+        case(NK_ATOMIC) {
+            utf8::push_str(out, "Atomic\n");
+            dump_node(a, n.child, depth + 1, out);
+        }
+        case(NK_LOOK) {
+            utf8::push_str(out, look_name(n.val) + "\n");
+            dump_node(a, n.child, depth + 1, out);
+        }
+        case(NK_BACKREF) {
+            var[mut] hdr: str = "Backref(#" + std::fmt::int_to_str(n.val) + ")";
+            if (n.flag_i) { hdr = hdr + " [i]"; };
+            utf8::push_str(out, hdr + "\n");
+        }
+        * {
+            utf8::push_str(out, "Unknown\n");
+        }
+    };
+    return;
+};
+
+pro[exp] dump(a[bor]: Ast): str = {
+    var[mut] out: vec[u8] = {};
+    dump_node(a, a.root, 0, [mut, bor]out);
+    return .str_from_bytes(out);
+};

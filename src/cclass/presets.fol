@@ -1,0 +1,292 @@
+// Presets for shorthand escapes (\d \w \s \h), POSIX classes ([:...:]), and Unicode \p{...}.
+
+use std: pkg = {"std"};
+
+pro[exp] digits(unicode: bol): CharClass = {
+    var[mut] cc: CharClass = empty();
+    if (unicode) {
+        add_pred([mut, bor]cc, utf8::PROP_DIGIT);
+    } else {
+        add_range([mut, bor]cc, 48, 57);
+    };
+    return cc;
+};
+
+pro[exp] word(unicode: bol): CharClass = {
+    var[mut] cc: CharClass = empty();
+    if (unicode) {
+        add_pred([mut, bor]cc, utf8::PROP_WORD);
+    } else {
+        add_range([mut, bor]cc, 48, 57);
+        add_range([mut, bor]cc, 65, 90);
+        add_range([mut, bor]cc, 97, 122);
+        add_char([mut, bor]cc, 95);
+    };
+    return cc;
+};
+
+pro[exp] space(unicode: bol): CharClass = {
+    var[mut] cc: CharClass = empty();
+    if (unicode) {
+        add_pred([mut, bor]cc, utf8::PROP_SPACE);
+    } else {
+        add_char([mut, bor]cc, 32);
+        add_range([mut, bor]cc, 9, 13);
+    };
+    return cc;
+};
+
+pro[exp] hspace(unicode: bol): CharClass = {
+    var[mut] cc: CharClass = empty();
+    if (unicode) {
+        add_pred([mut, bor]cc, utf8::PROP_HSPACE);
+    } else {
+        add_char([mut, bor]cc, 32);
+        add_char([mut, bor]cc, 9);
+    };
+    return cc;
+};
+
+pro[exp] shorthand(ch: int, unicode: bol): opt[CharClass] = {
+    if (ch == 100) { return digits(unicode); };
+    if (ch == 68) {
+        var d: CharClass = digits(unicode);
+        if (unicode) {
+            var[mut] cc: CharClass = empty();
+            add_pred([mut, bor]cc, 0 - utf8::PROP_DIGIT);
+            return cc;
+        };
+        return negate([bor]d);
+    };
+    if (ch == 119) { return word(unicode); };
+    if (ch == 87) {
+        var w: CharClass = word(unicode);
+        if (unicode) {
+            var[mut] cc: CharClass = empty();
+            add_pred([mut, bor]cc, 0 - utf8::PROP_WORD);
+            return cc;
+        };
+        return negate([bor]w);
+    };
+    if (ch == 115) { return space(unicode); };
+    if (ch == 83) {
+        var s: CharClass = space(unicode);
+        if (unicode) {
+            var[mut] cc: CharClass = empty();
+            add_pred([mut, bor]cc, 0 - utf8::PROP_SPACE);
+            return cc;
+        };
+        return negate([bor]s);
+    };
+    if (ch == 104) { return hspace(unicode); };
+    if (ch == 72) {
+        var h: CharClass = hspace(unicode);
+        if (unicode) {
+            var[mut] cc: CharClass = empty();
+            add_pred([mut, bor]cc, 0 - utf8::PROP_HSPACE);
+            return cc;
+        };
+        return negate([bor]h);
+    };
+    return nil;
+};
+
+pro[exp] posix_class(name: str): opt[CharClass] = {
+    var[mut] cc: CharClass = empty();
+    if (name == "alnum") {
+        add_range([mut, bor]cc, 48, 57);
+        add_range([mut, bor]cc, 65, 90);
+        add_range([mut, bor]cc, 97, 122);
+        return cc;
+    };
+    if (name == "alpha") {
+        add_range([mut, bor]cc, 65, 90);
+        add_range([mut, bor]cc, 97, 122);
+        return cc;
+    };
+    if (name == "ascii") {
+        add_range([mut, bor]cc, 0, 127);
+        return cc;
+    };
+    if (name == "blank") {
+        add_char([mut, bor]cc, 32);
+        add_char([mut, bor]cc, 9);
+        return cc;
+    };
+    if (name == "cntrl") {
+        add_range([mut, bor]cc, 0, 31);
+        add_char([mut, bor]cc, 127);
+        return cc;
+    };
+    if (name == "digit") {
+        add_range([mut, bor]cc, 48, 57);
+        return cc;
+    };
+    if (name == "graph") {
+        add_range([mut, bor]cc, 33, 126);
+        return cc;
+    };
+    if (name == "lower") {
+        add_range([mut, bor]cc, 97, 122);
+        return cc;
+    };
+    if (name == "print") {
+        add_range([mut, bor]cc, 32, 126);
+        return cc;
+    };
+    if (name == "punct") {
+        add_range([mut, bor]cc, 33, 47);
+        add_range([mut, bor]cc, 58, 64);
+        add_range([mut, bor]cc, 91, 96);
+        add_range([mut, bor]cc, 123, 126);
+        return cc;
+    };
+    if (name == "space") {
+        add_char([mut, bor]cc, 32);
+        add_range([mut, bor]cc, 9, 13);
+        return cc;
+    };
+    if (name == "upper") {
+        add_range([mut, bor]cc, 65, 90);
+        return cc;
+    };
+    if (name == "word") {
+        add_range([mut, bor]cc, 48, 57);
+        add_range([mut, bor]cc, 65, 90);
+        add_range([mut, bor]cc, 97, 122);
+        add_char([mut, bor]cc, 95);
+        return cc;
+    };
+    if (name == "xdigit") {
+        add_range([mut, bor]cc, 48, 57);
+        add_range([mut, bor]cc, 65, 70);
+        add_range([mut, bor]cc, 97, 102);
+        return cc;
+    };
+    return nil;
+};
+
+// Normalize property name by lowercasing and removing '_', '-', and spaces.
+fun norm_prop_name(raw: str): str = {
+    var bytes: vec[u8] = .str_bytes(raw);
+    var[mut] out: vec[u8] = {};
+    var[mut] i: int = 0;
+    while (i < .len(bytes)) {
+        var b: int = .widen(bytes[i]);
+        if (b >= 65 and b <= 90) {
+            out.push(utf8::to_u8(b + 32));
+        } else if (b != 95 and b != 45 and b != 32) {
+            out.push(bytes[i]);
+        };
+        i = i + 1;
+    };
+    return .str_from_bytes(out);
+};
+
+fun prop_by_name(norm: str): int = {
+    if (norm == "l" or norm == "letter" or norm == "alphabetic") { return utf8::PROP_ALPHA; };
+    if (norm == "lu" or norm == "uppercaseletter" or norm == "upper" or norm == "uppercase") { return utf8::PROP_UPPER; };
+    if (norm == "ll" or norm == "lowercaseletter" or norm == "lower" or norm == "lowercase") { return utf8::PROP_LOWER; };
+    if (norm == "n" or norm == "nd" or norm == "number" or norm == "decimalnumber" or norm == "digit") { return utf8::PROP_DIGIT; };
+    if (norm == "z" or norm == "zs" or norm == "space" or norm == "whitespace") { return utf8::PROP_SPACE; };
+    if (norm == "p" or norm == "punctuation" or norm == "punct") { return utf8::PROP_PUNCT; };
+    if (norm == "c" or norm == "cc" or norm == "control" or norm == "cntrl") { return utf8::PROP_CNTRL; };
+    if (norm == "m" or norm == "mn" or norm == "mark") { return utf8::PROP_MARK; };
+    if (norm == "alnum") { return utf8::PROP_ALNUM; };
+    if (norm == "word") { return utf8::PROP_WORD; };
+    if (norm == "graph") { return utf8::PROP_GRAPH; };
+    if (norm == "print") { return utf8::PROP_PRINT; };
+    return 0;
+};
+
+pro script_class(norm: str): opt[CharClass] = {
+    var[mut] cc: CharClass = empty();
+    if (norm == "ascii") {
+        add_range([mut, bor]cc, 0, 127);
+        return cc;
+    };
+    if (norm == "hexdigit" or norm == "asciihexdigit") {
+        add_range([mut, bor]cc, 48, 57);
+        add_range([mut, bor]cc, 65, 70);
+        add_range([mut, bor]cc, 97, 102);
+        return cc;
+    };
+    if (norm == "latin") {
+        add_range([mut, bor]cc, 65, 90);
+        add_range([mut, bor]cc, 97, 122);
+        add_range([mut, bor]cc, 192, 214);
+        add_range([mut, bor]cc, 216, 246);
+        add_range([mut, bor]cc, 248, 687);
+        add_range([mut, bor]cc, 7680, 7935);
+        return cc;
+    };
+    if (norm == "greek") {
+        add_range([mut, bor]cc, 880, 1023);
+        add_range([mut, bor]cc, 7936, 8191);
+        return cc;
+    };
+    if (norm == "cyrillic") {
+        add_range([mut, bor]cc, 1024, 1279);
+        add_range([mut, bor]cc, 1280, 1327);
+        return cc;
+    };
+    if (norm == "arabic") {
+        add_range([mut, bor]cc, 1536, 1791);
+        add_range([mut, bor]cc, 1872, 1919);
+        return cc;
+    };
+    if (norm == "hebrew") {
+        add_range([mut, bor]cc, 1424, 1535);
+        return cc;
+    };
+    if (norm == "devanagari") {
+        add_range([mut, bor]cc, 2304, 2431);
+        return cc;
+    };
+    if (norm == "thai") {
+        add_range([mut, bor]cc, 3584, 3711);
+        return cc;
+    };
+    if (norm == "hiragana") {
+        add_range([mut, bor]cc, 12352, 12447);
+        return cc;
+    };
+    if (norm == "katakana") {
+        add_range([mut, bor]cc, 12448, 12543);
+        return cc;
+    };
+    if (norm == "han") {
+        add_range([mut, bor]cc, 13312, 19903);
+        add_range([mut, bor]cc, 19968, 40959);
+        return cc;
+    };
+    if (norm == "hangul") {
+        add_range([mut, bor]cc, 4352, 4607);
+        add_range([mut, bor]cc, 12592, 12687);
+        add_range([mut, bor]cc, 44032, 55203);
+        return cc;
+    };
+    return nil;
+};
+
+pro[exp] unicode_property(name: str, negated: bol): opt[CharClass] = {
+    var norm: str = norm_prop_name(name);
+    var pid: int = prop_by_name(norm);
+    if (pid != 0) {
+        var[mut] cc: CharClass = empty();
+        if (negated) {
+            add_pred([mut, bor]cc, 0 - pid);
+        } else {
+            add_pred([mut, bor]cc, pid);
+        };
+        return cc;
+    };
+    var sc: opt[CharClass] = script_class(norm);
+    when(sc) {
+        on(found) {
+            if (negated) { return negate([bor]found); };
+            return found;
+        }
+        * { return nil; }
+    };
+};

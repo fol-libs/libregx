@@ -1,0 +1,76 @@
+// Tests for replace, replace_with, split, escape, RegexSet, and one-shot helpers.
+
+pro suite_replace_split(): int = {
+    var[mut] bad: int = 0;
+
+    // Template replacement
+    bad = bad + check_replace_all("\\d+", "a1b22c333", "[$&]", "a[1]b[22]c[333]");
+    bad = bad + check_replace_all("(\\w+)=(\\w+)", "k1=v1 k2=v2", "$2:$1", "v1:k1 v2:k2");
+    bad = bad + check_replace_all("(?<k>\\w+)=(?<v>\\w+)", "a=1 b=2", "${v}->${k}", "1->a 2->b");
+    bad = bad + check_replace_all("(\\d+)", "x5y", "${1}00", "x500y");
+    bad = bad + check_replace_all("foo", "a foo b", "$$[$`|$&|$']", "a $[a |foo| b] b");
+    bad = bad + check_replace_all("a*", "ab", "-", "--b-");
+
+    // replace first and replace_n
+    var re_num: libregx::regex::Regex = libregx::compile("\\d+") || on(_e) {
+        return suite_report("replace_split", 1);
+    };
+    bad = bad + expect_eq_str("replace first", libregx::replace([bor]re_num, "1 2 3", "X"), "X 2 3");
+    bad = bad + expect_eq_str("replace_n 2", libregx::replace_n([bor]re_num, "1 2 3 4", "X", 2), "X X 3 4");
+
+    // Closure replacement
+    var doubled: str = libregx::replace_all_with([bor]re_num, "a3b12c", fun (c: libregx::regex::Captures): str = {
+        var n: int = std::strn::to_int(libregx::cap_text([bor]c, 0), 0);
+        return std::fmt::int_to_str(n * 2);
+    });
+    bad = bad + expect_eq_str("replace_all_with", doubled, "a6b24c");
+
+    var first_up: str = libregx::replace_with([bor]re_num, "a3b12c", fun (c: libregx::regex::Captures): str = {
+        return "(" + libregx::cap_text([bor]c, 0) + ")";
+    });
+    bad = bad + expect_eq_str("replace_with first", first_up, "a(3)b12c");
+
+    // Split and split_n
+    bad = bad + check_split(",\\s*", "a, b,  c,d", "a|b|c|d");
+    bad = bad + check_split(",", ",a,,b,", "|a||b|");
+    bad = bad + check_split(":", "no-colon", "no-colon");
+
+    var re_sp: libregx::regex::Regex = libregx::compile("\\s+") || on(_e) {
+        return suite_report("replace_split", 1);
+    };
+    var sn2: vec[str] = libregx::split_n([bor]re_sp, "one two three four", 2);
+    bad = bad + expect_eq_str("split_n 2", std::strn::join(sn2, "|"), "one|two three four");
+    var sn1: vec[str] = libregx::split_n([bor]re_sp, "one two", 1);
+    bad = bad + expect_eq_str("split_n 1", std::strn::join(sn1, "|"), "one two");
+
+    // Escape round-trip
+    var raw_lit: str = "a+b*c?(d)[e]{1,2}^$|\\.#-";
+    var esc: str = libregx::escape(raw_lit);
+    bad = bad + check_match("^" + esc + "$", raw_lit, true);
+    bad = bad + check_match("^" + esc + "$", "abbc", false);
+
+    // RegexSet
+    var pats: vec[str] = { "^err:", "\\d{3}", "foo|bar", "^ok$" };
+    var set: libregx::regex::RegexSet = libregx::compile_set([bor]pats) || on(_e) {
+        return suite_report("replace_split", 1);
+    };
+    bad = bad + expect_true("set_is_match hit", libregx::set_is_match([bor]set, "err: code 404 bar"));
+    bad = bad + expect_true("set_is_match miss", not libregx::set_is_match([bor]set, "nothing here"));
+    var hits: vec[int] = libregx::set_matches([bor]set, "err: code 404 bar");
+    bad = bad + expect_eq_int("set_matches count", .len(hits), 3);
+    if (.len(hits) == 3) {
+        bad = bad + expect_eq_int("set hit 0", hits[0], 0);
+        bad = bad + expect_eq_int("set hit 1", hits[1], 1);
+        bad = bad + expect_eq_int("set hit 2", hits[2], 2);
+    };
+
+    // One-shot helpers
+    var t_ok: bol = libregx::test("\\d+", "x99y") || false;
+    bad = bad + expect_true("one-shot test", t_ok);
+    var sub1: str = libregx::sub("\\d+", "1 2 3", "Z") || "";
+    bad = bad + expect_eq_str("one-shot sub", sub1, "Z 2 3");
+    var suba: str = libregx::sub_all("\\d+", "1 2 3", "Z") || "";
+    bad = bad + expect_eq_str("one-shot sub_all", suba, "Z Z Z");
+
+    return suite_report("replace_split", bad);
+};

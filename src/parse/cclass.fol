@@ -1,0 +1,185 @@
+// Bracket character class parser: ranges, escapes, POSIX [:...:], \p{...}, and set ops.
+
+typ ClassItem: rec = {
+    is_single: bol,
+    cp: int,
+    cc: cclass::CharClass,
+};
+
+pro try_parse_posix(p[mut, bor]: Parser): opt[cclass::CharClass] / ast::Error = {
+    if (peek_byte([bor]p) != 91 or peek_at([bor]p, 1) != 58) { return nil; };
+    var start_off: int = p.pos;
+    var[mut] i: int = p.pos + 2;
+    var[mut] neg: bol = false;
+    if (i < p.size and utf8::byte_at([bor]p.bytes, i) == 94) {
+        neg = true;
+        i = i + 1;
+    };
+    var name_start: int = i;
+    while (i < p.size and utf8::is_ascii_alpha(.widen(p.bytes[i]))) {
+        i = i + 1;
+    };
+    if (i + 1 >= p.size or utf8::byte_at([bor]p.bytes, i) != 58 or utf8::byte_at([bor]p.bytes, i + 1) != 93) {
+        return nil;
+    };
+    var name: str = utf8::slice_str([bor]p.bytes, name_start, i);
+    var found: opt[cclass::CharClass] = cclass::posix_class(name);
+    when(found) {
+        on(cc) {
+            p.pos = i + 2;
+            if (neg) { return cclass::negate([bor]cc); };
+            return cc;
+        }
+        * { report err_at([bor]p, start_off, "unknown POSIX character class ':" + name + ":'"); }
+    };
+};
+
+pro parse_class_escape(p[mut, bor]: Parser): ClassItem / ast::Error = {
+    var esc_off: int = p.pos;
+    p.pos = p.pos + 1;
+    var b: int = peek_byte([bor]p);
+    if (b < 0) { report err_at([bor]p, esc_off, "trailing backslash in character class"); };
+    if (b == 98) {
+        p.pos = p.pos + 1;
+        return { is_single = true, cp = 8, cc = cclass::empty() };
+    };
+    if (b == 112 or b == 80) {
+        p.pos = p.pos + 1;
+        var cc: cclass::CharClass = parse_unicode_prop_escape(p, b == 80, esc_off) || report;
+        return { is_single = false, cp = -1, cc = [mov]cc };
+    };
+    var short_cc: opt[cclass::CharClass] = cclass::shorthand(b, p.flags.unicode);
+    when(short_cc) {
+        on(cc) {
+            p.pos = p.pos + 1;
+            return { is_single = false, cp = -1, cc = [mov]cc };
+        }
+        * { }
+    };
+    var cp: int = parse_char_escape(p, esc_off) || report;
+    if (cp >= 0) {
+        return { is_single = true, cp = cp, cc = cclass::empty() };
+    };
+    var ch: utf8::Utf8Char = utf8::decode_at([bor]p.bytes, p.pos);
+    p.pos = p.pos + ch.width;
+    return { is_single = true, cp = ch.cp, cc = cclass::empty() };
+};
+
+pro parse_class_item(p[mut, bor]: Parser): ClassItem / ast::Error = {
+    var b: int = peek_byte([bor]p);
+    if (b == 92) {
+        return parse_class_escape(p) || report;
+    };
+    if (b == 91 and peek_at([bor]p, 1) == 58) {
+        var pox: opt[cclass::CharClass] = try_parse_posix(p) || report;
+        when(pox) {
+            on(cc) { return { is_single = false, cp = -1, cc = [mov]cc }; }
+            * { }
+        };
+    };
+    var ch: utf8::Utf8Char = utf8::decode_at([bor]p.bytes, p.pos);
+    p.pos = p.pos + ch.width;
+    return { is_single = true, cp = ch.cp, cc = cclass::empty() };
+};
+
+fun is_set_op_at(p[bor]: Parser): int = {
+    var b0: int = peek_byte(p);
+    var b1: int = peek_at(p, 1);
+    if (b0 == 38 and b1 == 38) { return 1; };
+    if (b0 == 45 and b1 == 45) { return 2; };
+    if (b0 == 126 and b1 == 126) { return 3; };
+    return 0;
+};
+
+pro parse_char_class(p[mut, bor]: Parser): cclass::CharClass / ast::Error = {
+    var open_off: int = p.pos;
+    p.pos = p.pos + 1;
+    p.depth = p.depth + 1;
+    if (p.depth > MAX_DEPTH) {
+        p.depth = p.depth - 1;
+        report err_at([bor]p, open_off, "character class nesting too deep");
+    };
+    var[mut] negated: bol = false;
+    if (peek_byte([bor]p) == 94) {
+        negated = true;
+        p.pos = p.pos + 1;
+    };
+    var[mut] acc: cclass::CharClass = cclass::empty();
+    var[mut] first: bol = true;
+    var[mut] closed: bol = false;
+    while (p.pos < p.size) {
+        var b: int = peek_byte([bor]p);
+        if (b == 93 and not first) {
+            p.pos = p.pos + 1;
+            closed = true;
+            break;
+        };
+        if (not first and is_set_op_at([bor]p) > 0 and peek_at([bor]p, 2) == 91) {
+            var op: int = is_set_op_at([bor]p);
+            p.pos = p.pos + 2;
+            var rhs: cclass::CharClass = parse_char_class(p) || on(e) {
+                p.depth = p.depth - 1;
+                report e;
+            };
+            if (p.flags.case_insensitive) {
+                acc = cclass::fold_case([bor]acc, p.flags.unicode);
+            };
+            if (op == 1) { acc = cclass::intersect([bor]acc, [bor]rhs); }
+            else if (op == 2) { acc = cclass::difference([bor]acc, [bor]rhs); }
+            else { acc = cclass::symmetric_diff([bor]acc, [bor]rhs); };
+        } else if (b == 92 and peek_at([bor]p, 1) == 81) {
+            p.pos = p.pos + 2;
+            while (p.pos < p.size) {
+                if (peek_byte([bor]p) == 92 and peek_at([bor]p, 1) == 69) {
+                    p.pos = p.pos + 2;
+                    break;
+                };
+                var qc: utf8::Utf8Char = utf8::decode_at([bor]p.bytes, p.pos);
+                p.pos = p.pos + qc.width;
+                cclass::add_char([mut, bor]acc, qc.cp);
+            };
+        } else {
+            var item_off: int = p.pos;
+            var item: ClassItem = parse_class_item(p) || on(e) {
+                p.depth = p.depth - 1;
+                report e;
+            };
+            if (item.is_single and peek_byte([bor]p) == 45 and peek_at([bor]p, 1) != 93 and peek_at([bor]p, 1) >= 0) {
+                if (not (peek_at([bor]p, 1) == 45 and peek_at([bor]p, 2) == 91)) {
+                    p.pos = p.pos + 1;
+                    var hi_item: ClassItem = parse_class_item(p) || on(e) {
+                        p.depth = p.depth - 1;
+                        report e;
+                    };
+                    if (not hi_item.is_single) {
+                        p.depth = p.depth - 1;
+                        report err_at([bor]p, item_off, "invalid character range endpoint");
+                    };
+                    if (item.cp > hi_item.cp) {
+                        p.depth = p.depth - 1;
+                        report err_at([bor]p, item_off, "character class range out of order");
+                    };
+                    cclass::add_range([mut, bor]acc, item.cp, hi_item.cp);
+                } else {
+                    cclass::add_char([mut, bor]acc, item.cp);
+                };
+            } else if (item.is_single) {
+                cclass::add_char([mut, bor]acc, item.cp);
+            } else {
+                acc = cclass::union_of([bor]acc, [bor]item.cc);
+            };
+        };
+        first = false;
+    };
+    p.depth = p.depth - 1;
+    if (not closed) {
+        report err_at([bor]p, open_off, "unclosed character class '['");
+    };
+    if (p.flags.case_insensitive) {
+        acc = cclass::fold_case([bor]acc, p.flags.unicode);
+    };
+    if (negated) {
+        acc = cclass::negate([bor]acc);
+    };
+    return acc;
+};

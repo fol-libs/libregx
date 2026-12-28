@@ -1,0 +1,30 @@
+// Tests for CLI surface and command exit codes.
+
+pro suite_cli(): int = {
+    var[mut] bad: int = 0;
+
+    bad = bad + expect_true("help names libregx", std::strn::contains(libregx::app::help_text(), "libregx"));
+    bad = bad + expect_true("version has VERSION", std::strn::contains(libregx::app::version_text(), libregx::app::VERSION));
+
+    var a_help: vec[str] = { "--help" };
+    var a_ver: vec[str] = { "--version" };
+    var a_bad_cmd: vec[str] = { "bogus" };
+    var a_test_hit: vec[str] = { "test", "(?<w>\\w+)", "hello" };
+    var a_test_miss: vec[str] = { "test", "^\\d+$", "hello" };
+    var a_test_err: vec[str] = { "test", "(unclosed", "hello" };
+    var a_explain_ok: vec[str] = { "explain", "a+b" };
+    var a_explain_err: vec[str] = { "explain", "[z-a]" };
+    var a_match_err: vec[str] = { "match" };
+
+    bad = bad + expect_eq_int("cli --help", libregx::app::run_cli([bor]a_help), 0);
+    bad = bad + expect_eq_int("cli --version", libregx::app::run_cli([bor]a_ver), 0);
+    bad = bad + expect_eq_int("cli unknown cmd", libregx::app::run_cli([bor]a_bad_cmd), 2);
+    bad = bad + expect_eq_int("cli test hit", libregx::app::run_cli([bor]a_test_hit), 0);
+    bad = bad + expect_eq_int("cli test miss", libregx::app::run_cli([bor]a_test_miss), 1);
+    bad = bad + expect_eq_int("cli test bad regex", libregx::app::run_cli([bor]a_test_err), 2);
+    bad = bad + expect_eq_int("cli explain ok", libregx::app::run_cli([bor]a_explain_ok), 0);
+    bad = bad + expect_eq_int("cli explain bad regex", libregx::app::run_cli([bor]a_explain_err), 2);
+    bad = bad + expect_eq_int("cli match no pattern", libregx::app::run_cli([bor]a_match_err), 2);
+
+    return suite_report("cli", bad);
+};

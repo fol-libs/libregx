@@ -1,0 +1,79 @@
+// Tests for UTF-8 decoding/encoding, Unicode properties, and CharClass algebra.
+
+pro suite_utf8_cclass(): int = {
+    var[mut] bad: int = 0;
+
+    // UTF-8 multi-byte decode & reverse step
+    var s: str = "Aé中🦀";
+    var raw: vec[u8] = .str_bytes(s);
+    var c0: libregx::utf8::Utf8Char = libregx::utf8::decode_at([bor]raw, 0);
+    var c1: libregx::utf8::Utf8Char = libregx::utf8::decode_at([bor]raw, 1);
+    var c2: libregx::utf8::Utf8Char = libregx::utf8::decode_at([bor]raw, 3);
+    var c3: libregx::utf8::Utf8Char = libregx::utf8::decode_at([bor]raw, 6);
+    bad = bad + expect_eq_int("utf8 A cp", c0.cp, 65);
+    bad = bad + expect_eq_int("utf8 A width", c0.width, 1);
+    bad = bad + expect_eq_int("utf8 e-acute cp", c1.cp, 233);
+    bad = bad + expect_eq_int("utf8 e-acute width", c1.width, 2);
+    bad = bad + expect_eq_int("utf8 CJK cp", c2.cp, 20013);
+    bad = bad + expect_eq_int("utf8 CJK width", c2.width, 3);
+    bad = bad + expect_eq_int("utf8 crab cp", c3.cp, 129408);
+    bad = bad + expect_eq_int("utf8 crab width", c3.width, 4);
+
+    var p3: libregx::utf8::Utf8Char = libregx::utf8::decode_prev([bor]raw, 10);
+    var p2: libregx::utf8::Utf8Char = libregx::utf8::decode_prev([bor]raw, 6);
+    var p1: libregx::utf8::Utf8Char = libregx::utf8::decode_prev([bor]raw, 3);
+    var p0: libregx::utf8::Utf8Char = libregx::utf8::decode_prev([bor]raw, 1);
+    bad = bad + expect_eq_int("prev crab", p3.cp, 129408);
+    bad = bad + expect_eq_int("prev CJK", p2.cp, 20013);
+    bad = bad + expect_eq_int("prev e-acute", p1.cp, 233);
+    bad = bad + expect_eq_int("prev A", p0.cp, 65);
+
+    bad = bad + expect_eq_str("encode crab", libregx::utf8::encode_cp(129408), "🦀");
+    bad = bad + expect_eq_str("encode e-acute", libregx::utf8::encode_cp(233), "é");
+    bad = bad + expect_true("boundary 0", libregx::utf8::is_char_boundary([bor]raw, 0));
+    bad = bad + expect_true("boundary 2 false", not libregx::utf8::is_char_boundary([bor]raw, 2));
+    bad = bad + expect_true("boundary 3 true", libregx::utf8::is_char_boundary([bor]raw, 3));
+
+    // Unicode properties & case folding
+    bad = bad + expect_true("unicode alpha e-acute", libregx::utf8::is_unicode_alpha(233));
+    bad = bad + expect_true("unicode upper E-acute", libregx::utf8::is_unicode_upper(201));
+    bad = bad + expect_true("unicode lower e-acute", libregx::utf8::is_unicode_lower(233));
+    bad = bad + expect_true("ci e-acute", libregx::utf8::chars_eq_ci(201, 233, true));
+    bad = bad + expect_true("ci kelvin", libregx::utf8::chars_eq_ci(107, 8490, true));
+    bad = bad + expect_true("unicode space nbsp", libregx::utf8::is_unicode_space(160));
+
+    // CharClass operations
+    var az: libregx::cclass::CharClass = libregx::cclass::from_range(97, 122);
+    var vowels: libregx::cclass::CharClass = libregx::cclass::from_range(97, 97);
+    var[mut] vmut: libregx::cclass::CharClass = vowels;
+    libregx::cclass::add_char([mut, bor]vmut, 101);
+    libregx::cclass::add_char([mut, bor]vmut, 105);
+    libregx::cclass::add_char([mut, bor]vmut, 111);
+    libregx::cclass::add_char([mut, bor]vmut, 117);
+    var cons: libregx::cclass::CharClass = libregx::cclass::difference([bor]az, [bor]vmut);
+    bad = bad + expect_true("diff excludes a", not libregx::cclass::contains([bor]cons, 97));
+    bad = bad + expect_true("diff includes b", libregx::cclass::contains([bor]cons, 98));
+    bad = bad + expect_true("diff excludes u", not libregx::cclass::contains([bor]cons, 117));
+    bad = bad + expect_true("diff includes z", libregx::cclass::contains([bor]cons, 122));
+
+    var folded: libregx::cclass::CharClass = libregx::cclass::fold_case([bor]vmut, true);
+    bad = bad + expect_true("folded includes A", libregx::cclass::contains([bor]folded, 65));
+    bad = bad + expect_true("folded includes E", libregx::cclass::contains([bor]folded, 69));
+    bad = bad + expect_true("folded excludes B", not libregx::cclass::contains([bor]folded, 66));
+
+    var neg_az: libregx::cclass::CharClass = libregx::cclass::negate([bor]az);
+    bad = bad + expect_true("neg excludes m", not libregx::cclass::contains([bor]neg_az, 109));
+    bad = bad + expect_true("neg includes M", libregx::cclass::contains([bor]neg_az, 77));
+    bad = bad + expect_true("neg includes CJK", libregx::cclass::contains([bor]neg_az, 20013));
+
+    var gr_opt: opt[libregx::cclass::CharClass] = libregx::cclass::unicode_property("Greek", false);
+    when(gr_opt) {
+        on(gr) {
+            bad = bad + expect_true("greek alpha", libregx::cclass::contains([bor]gr, 945));
+            bad = bad + expect_true("greek not latin", not libregx::cclass::contains([bor]gr, 97));
+        }
+        * { bad = bad + expect_true("greek property exists", false); }
+    };
+
+    return suite_report("utf8_cclass", bad);
+};

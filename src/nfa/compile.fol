@@ -1,0 +1,266 @@
+// Compiler lowering a parsed regex AST into a flat NFA bytecode program.
+
+typ PendingSub: rec = {
+    sub_idx: int,
+    node_id: int,
+    force_greedy: bol,
+};
+
+typ Compiler: rec = {
+    pattern: str,
+    insts: vec[Inst],
+    sub_progs: vec[SubProg],
+    pending: vec[PendingSub],
+    loop_count: int,
+    emit_loop_guards: bol,
+};
+
+pro emit(c[mut, bor]: Compiler, ins: Inst): int / ast::Error = {
+    if (.len(c.insts) >= MAX_INSTS) {
+        report ast::make_error("compiled regex exceeds instruction limit", 0, c.pattern);
+    };
+    var pc: int = .len(c.insts);
+    c.insts.push(ins);
+    return pc;
+};
+
+pro queue_subprog(c[mut, bor]: Compiler, tree[bor]: ast::Ast, node_id: int, force_greedy: bol): int = {
+    var idx: int = .len(c.sub_progs);
+    var lo: int = hir::node_min_bytes(tree, node_id);
+    var hi: int = hir::node_max_bytes(tree, node_id);
+    c.sub_progs.push({ start_pc = -1, min_bytes = lo, max_bytes = hi });
+    c.pending.push({ sub_idx = idx, node_id = node_id, force_greedy = force_greedy });
+    return idx;
+};
+
+pro compile_repeat_unbounded(c[mut, bor]: Compiler, tree[bor]: ast::Ast, child: int, min_rep: int, lazy: bol): non / ast::Error = {
+    if (min_rep == 1 and not c.emit_loop_guards) {
+        var body_pc: int = .len(c.insts);
+        compile_node(c, tree, child) || report;
+        var split_pc: int = emit(c, make_inst(OP_SPLIT, 0, 0, 0, 0)) || report;
+        var exit_pc: int = .len(c.insts);
+        if (lazy) {
+            c.insts[split_pc].out1 = exit_pc;
+            c.insts[split_pc].out2 = body_pc;
+        } else {
+            c.insts[split_pc].out1 = body_pc;
+            c.insts[split_pc].out2 = exit_pc;
+        };
+        return;
+    };
+    var[mut] i: int = 0;
+    while (i < min_rep) {
+        compile_node(c, tree, child) || report;
+        i = i + 1;
+    };
+    var loop_id: int = c.loop_count;
+    if (c.emit_loop_guards) { c.loop_count = c.loop_count + 1; };
+    var split_pc: int = emit(c, make_inst(OP_SPLIT, 0, 0, 0, 0)) || report;
+    var body_pc: int = .len(c.insts);
+    if (c.emit_loop_guards) {
+        var _e: int = emit(c, make_inst(OP_LOOP_ENTER, loop_id, 0, 0, 0)) || report;
+    };
+    compile_node(c, tree, child) || report;
+    if (c.emit_loop_guards) {
+        var _k: int = emit(c, make_inst(OP_LOOP_CHECK, loop_id, 0, 0, 0)) || report;
+        var _j: int = emit(c, make_inst(OP_JMP, 0, 0, split_pc, 0)) || report;
+        var exit_pc: int = .len(c.insts);
+        if (lazy) {
+            c.insts[split_pc].out1 = exit_pc;
+            c.insts[split_pc].out2 = body_pc;
+        } else {
+            c.insts[split_pc].out1 = body_pc;
+            c.insts[split_pc].out2 = exit_pc;
+        };
+        return;
+    };
+    var tail_split: int = emit(c, make_inst(OP_SPLIT, 0, 0, 0, 0)) || report;
+    var exit_pc: int = .len(c.insts);
+    if (lazy) {
+        c.insts[split_pc].out1 = exit_pc;
+        c.insts[split_pc].out2 = body_pc;
+        c.insts[tail_split].out1 = exit_pc;
+        c.insts[tail_split].out2 = body_pc;
+    } else {
+        c.insts[split_pc].out1 = body_pc;
+        c.insts[split_pc].out2 = exit_pc;
+        c.insts[tail_split].out1 = body_pc;
+        c.insts[tail_split].out2 = exit_pc;
+    };
+    return;
+};
+
+pro compile_repeat_bounded(c[mut, bor]: Compiler, tree[bor]: ast::Ast, child: int, min_rep: int, max_rep: int, lazy: bol): non / ast::Error = {
+    var[mut] i: int = 0;
+    while (i < min_rep) {
+        compile_node(c, tree, child) || report;
+        i = i + 1;
+    };
+    var opt_count: int = max_rep - min_rep;
+    var[mut] k: int = 0;
+    while (k < opt_count) {
+        var split_pc: int = emit(c, make_inst(OP_SPLIT, 0, 0, 0, 0)) || report;
+        var body_pc: int = .len(c.insts);
+        compile_node(c, tree, child) || report;
+        var exit_pc: int = .len(c.insts);
+        if (lazy) {
+            c.insts[split_pc].out1 = exit_pc;
+            c.insts[split_pc].out2 = body_pc;
+        } else {
+            c.insts[split_pc].out1 = body_pc;
+            c.insts[split_pc].out2 = exit_pc;
+        };
+        k = k + 1;
+    };
+    return;
+};
+
+pro compile_repeat(c[mut, bor]: Compiler, tree[bor]: ast::Ast, n[bor]: ast::Node, force_greedy: bol): non / ast::Error = {
+    var lazy: bol = n.mode == ast::REP_LAZY and not force_greedy;
+    if (n.max_rep < 0) {
+        compile_repeat_unbounded(c, tree, n.child, n.min_rep, lazy) || report;
+    } else {
+        compile_repeat_bounded(c, tree, n.child, n.min_rep, n.max_rep, lazy) || report;
+    };
+    return;
+};
+
+pro compile_alt(c[mut, bor]: Compiler, tree[bor]: ast::Ast, branches[bor]: vec[int]): non / ast::Error = {
+    var count: int = .len(branches);
+    if (count == 0) { return; };
+    if (count == 1) {
+        compile_node(c, tree, branches[0]) || report;
+        return;
+    };
+    var[mut] jmps: vec[int] = {};
+    var[mut] i: int = 0;
+    while (i < count - 1) {
+        var split_pc: int = emit(c, make_inst(OP_SPLIT, 0, 0, 0, 0)) || report;
+        var lhs_pc: int = .len(c.insts);
+        compile_node(c, tree, branches[i]) || report;
+        var jmp_pc: int = emit(c, make_inst(OP_JMP, 0, 0, 0, 0)) || report;
+        jmps.push(jmp_pc);
+        var rhs_pc: int = .len(c.insts);
+        c.insts[split_pc].out1 = lhs_pc;
+        c.insts[split_pc].out2 = rhs_pc;
+        i = i + 1;
+    };
+    compile_node(c, tree, branches[count - 1]) || report;
+    var end_pc: int = .len(c.insts);
+    i = 0;
+    while (i < .len(jmps)) {
+        c.insts[jmps[i]].out1 = end_pc;
+        i = i + 1;
+    };
+    return;
+};
+
+pro compile_node(c[mut, bor]: Compiler, tree[bor]: ast::Ast, id: int): non / ast::Error = {
+    if (id < 0 or id >= .len(tree.nodes)) { return; };
+    var n: ast::Node = tree.nodes[id];
+    when(n.kind) {
+        case(ast::NK_EMPTY) { return; }
+        case(ast::NK_CHAR) {
+            if (n.flag_i) {
+                var[mut] uflag: int = 0;
+                if (n.flag_u) { uflag = 1; };
+                var _pc: int = emit(c, make_inst(OP_CHAR_CI, n.val, uflag, 0, 0)) || report;
+            } else {
+                var _pc: int = emit(c, make_inst(OP_CHAR, n.val, 0, 0, 0)) || report;
+            };
+        }
+        case(ast::NK_ANY) {
+            if (n.val == 1) {
+                var _pc: int = emit(c, make_inst(OP_ANY_ALL, 0, 0, 0, 0)) || report;
+            } else {
+                var _pc: int = emit(c, make_inst(OP_ANY, 0, 0, 0, 0)) || report;
+            };
+        }
+        case(ast::NK_CLASS) {
+            var _pc: int = emit(c, make_inst(OP_CLASS, n.val, 0, 0, 0)) || report;
+        }
+        case(ast::NK_ANCHOR) {
+            var _pc: int = emit(c, make_inst(OP_ASSERT, n.val, 0, 0, 0)) || report;
+        }
+        case(ast::NK_CONCAT) {
+            var[mut] i: int = 0;
+            while (i < .len(n.children)) {
+                compile_node(c, tree, n.children[i]) || report;
+                i = i + 1;
+            };
+        }
+        case(ast::NK_ALT) {
+            compile_alt(c, tree, [bor]n.children) || report;
+        }
+        case(ast::NK_REPEAT) {
+            if (n.mode == ast::REP_POSSESSIVE) {
+                var sub_id: int = queue_subprog(c, tree, id, true);
+                var _pc: int = emit(c, make_inst(OP_ATOMIC, sub_id, 0, 0, 0)) || report;
+            } else {
+                compile_repeat(c, tree, [bor]n, false) || report;
+            };
+        }
+        case(ast::NK_CAPTURE) {
+            var s0: int = n.val * 2;
+            var _a: int = emit(c, make_inst(OP_SAVE, s0, 0, 0, 0)) || report;
+            compile_node(c, tree, n.child) || report;
+            var _b: int = emit(c, make_inst(OP_SAVE, s0 + 1, 0, 0, 0)) || report;
+        }
+        case(ast::NK_ATOMIC) {
+            var sub_id: int = queue_subprog(c, tree, n.child, false);
+            var _pc: int = emit(c, make_inst(OP_ATOMIC, sub_id, 0, 0, 0)) || report;
+        }
+        case(ast::NK_LOOK) {
+            var sub_id: int = queue_subprog(c, tree, n.child, false);
+            var _pc: int = emit(c, make_inst(OP_LOOK, n.val, sub_id, 0, 0)) || report;
+        }
+        case(ast::NK_BACKREF) {
+            var[mut] flags: int = 0;
+            if (n.flag_i) { flags = .bit_or(flags, 1); };
+            if (n.flag_u) { flags = .bit_or(flags, 2); };
+            var _pc: int = emit(c, make_inst(OP_BACKREF, n.val, flags, 0, 0)) || report;
+        }
+        * { return; }
+    };
+    return;
+};
+
+pro[exp] compile(tree[bor]: ast::Ast): Program / ast::Error = {
+    var info: hir::Info = hir::analyze(tree);
+    var[mut] c: Compiler = {
+        pattern = tree.pattern,
+        insts = {},
+        sub_progs = {},
+        pending = {},
+        loop_count = 0,
+        emit_loop_guards = info.needs_backtrack,
+    };
+    var _s0: int = emit([mut, bor]c, make_inst(OP_SAVE, 0, 0, 0, 0)) || report;
+    compile_node([mut, bor]c, tree, tree.root) || report;
+    var _s1: int = emit([mut, bor]c, make_inst(OP_SAVE, 1, 0, 0, 0)) || report;
+    var _m0: int = emit([mut, bor]c, make_inst(OP_MATCH, 0, 0, 0, 0)) || report;
+    var[mut] pi: int = 0;
+    while (pi < .len(c.pending)) {
+        var job: PendingSub = c.pending[pi];
+        c.sub_progs[job.sub_idx].start_pc = .len(c.insts);
+        if (job.force_greedy) {
+            var rn: ast::Node = tree.nodes[job.node_id];
+            compile_repeat([mut, bor]c, tree, [bor]rn, true) || report;
+        } else {
+            compile_node([mut, bor]c, tree, job.node_id) || report;
+        };
+        var _sm: int = emit([mut, bor]c, make_inst(OP_MATCH, 0, 0, 0, 0)) || report;
+        pi = pi + 1;
+    };
+    return {
+        pattern = tree.pattern,
+        insts = [mov]c.insts,
+        classes = tree.classes,
+        sub_progs = [mov]c.sub_progs,
+        capture_count = tree.capture_count,
+        named_groups = tree.named_groups,
+        group_names = tree.group_names,
+        loop_count = c.loop_count,
+        info = [mov]info,
+    };
+};

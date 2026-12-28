@@ -1,0 +1,76 @@
+// Tests for parser syntax, AST/bytecode dump, and error reporting.
+
+pro suite_parser(): int = {
+    var[mut] bad: int = 0;
+
+    // AST and bytecode inspection
+    var dumped: str = libregx::dump_ast("^(?P<key>[a-z]+)=(\\d+)$") || "";
+    bad = bad + expect_true("dump_ast contains Capture", std::strn::contains(dumped, "Capture(#1 'key')"));
+    bad = bad + expect_true("dump_ast contains Anchor", std::strn::contains(dumped, "Anchor(StartText)"));
+
+    var re_bc: libregx::regex::Regex = libregx::compile("a+b") || on(_e) {
+        return suite_report("parser", 1);
+    };
+    var bc: str = libregx::dump_bytecode([bor]re_bc);
+    bad = bad + expect_true("bytecode contains SPLIT", std::strn::contains(bc, "SPLIT"));
+    bad = bad + expect_true("bytecode contains MATCH", std::strn::contains(bc, "MATCH"));
+    bad = bad + expect_eq_str("pattern_of", libregx::pattern_of([bor]re_bc), "a+b");
+
+    // Escapes and literal quoting
+    bad = bad + check_match("\\x41\\x42", "AB", true);
+    bad = bad + check_match("\\x{41}\\u0042\\u{43}\\U00000044", "ABCD", true);
+    bad = bad + check_match("\\u{1F980}", "🦀", true);
+    bad = bad + check_match("\\n\\r\\t\\f\\v\\a", "\n\r\t\f\v\a", true);
+    bad = bad + check_match("\\cA", libregx::utf8::encode_cp(1), true);
+    bad = bad + check_match("\\Q[a-z]+.*()\\E", "[a-z]+.*()", true);
+    bad = bad + check_match("\\Q[a-z]+\\E", "abc", false);
+    bad = bad + check_match("[\\Qa-z\\E]", "-", true);
+    bad = bad + check_match("[\\Qa-z\\E]", "b", false);
+
+    // Comments and character class set operations
+    bad = bad + check_match("foo(?#this is a comment)bar", "foobar", true);
+    bad = bad + check_match("^[a-z&&[^aeiou]]+$", "bcdfg", true);
+    bad = bad + check_match("^[a-z&&[^aeiou]]+$", "abc", false);
+    bad = bad + check_match("^[a-z--[aeiou]]+$", "rhythm", true);
+    bad = bad + check_match("^[a-z--[aeiou]]+$", "hello", false);
+    bad = bad + check_match("^[a-f~~[d-i]]+$", "abcghi", true);
+    bad = bad + check_match("^[a-f~~[d-i]]+$", "def", false);
+
+    // Brace literal fallback vs quantifier
+    bad = bad + check_match("a{foo}", "a{foo}", true);
+    bad = bad + check_match("a{,3}", "aa", true);
+    bad = bad + check_find("a{,2}", "aaaa", "aa");
+
+    // Compile error cases
+    bad = bad + check_compile_err("(");
+    bad = bad + check_compile_err("(abc");
+    bad = bad + check_compile_err("abc)");
+    bad = bad + check_compile_err("[abc");
+    bad = bad + check_compile_err("[z-a]");
+    bad = bad + check_compile_err("abc\\");
+    bad = bad + check_compile_err("*abc");
+    bad = bad + check_compile_err("+abc");
+    bad = bad + check_compile_err("?abc");
+    bad = bad + check_compile_err("a**");
+    bad = bad + check_compile_err("a+*");
+    bad = bad + check_compile_err("a{5,2}");
+    bad = bad + check_compile_err("a{99999}");
+    bad = bad + check_compile_err("(?q)a");
+    bad = bad + check_compile_err("(?-)a");
+    bad = bad + check_compile_err("(?--i)a");
+    bad = bad + check_compile_err("(?#unclosed");
+    bad = bad + check_compile_err("\\p{NotAProp}");
+    bad = bad + check_compile_err("[[:notposix:]]");
+    bad = bad + check_compile_err("(?<x>a)(?<x>b)");
+    bad = bad + check_compile_err("(?<1bad>a)");
+    bad = bad + check_compile_err("(?<>a)");
+    bad = bad + check_compile_err("(a)\\2");
+    bad = bad + check_compile_err("\\k<missing>");
+    bad = bad + check_compile_err("\\xZZ");
+    bad = bad + check_compile_err("\\u{D800}");
+    bad = bad + check_compile_err("\\u{110000}");
+    bad = bad + check_compile_err("\\u{}");
+    bad = bad + check_compile_err("\\u{123");
+
+    return suite_report("parser", bad);
+};

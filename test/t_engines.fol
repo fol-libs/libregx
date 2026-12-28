@@ -1,0 +1,142 @@
+// Engine parity (DFA vs PikeVM vs Backtracker), dispatch, ReDoS linear-time, and empty loops.
+
+pro check_parity(pat: str, text: str, start: int): int = {
+    var re: libregx::regex::Regex = libregx::compile(pat) || on(e) {
+        std::io::echo_str("FAIL parity compile '" + pat + "': " + libregx::format_error([bor]e));
+        return 1;
+    };
+    var bytes: vec[u8] = .str_bytes(text);
+    var p_res: bol = libregx::vm::pike_is_match([bor]re.prog, [bor]bytes, start, false);
+    var ps_res: libregx::vm::MatchResult = libregx::vm::pike_search([bor]re.prog, [bor]bytes, start, false, true);
+    var bt_res: libregx::vm::MatchResult = libregx::vm::bt_search([bor]re.prog, [bor]bytes, start, false);
+    var d_raw: int = libregx::vm::dfa_is_match([bor]re.prog, [bor]bytes, start, false);
+    var p_anc: bol = libregx::vm::pike_is_match([bor]re.prog, [bor]bytes, start, true);
+    var d_anc: int = libregx::vm::dfa_is_match([bor]re.prog, [bor]bytes, start, true);
+    var bt_anc: libregx::vm::MatchResult = libregx::vm::bt_search([bor]re.prog, [bor]bytes, start, true);
+
+    var[mut] bad: int = 0;
+    if (p_res != ps_res.matched) {
+        std::io::echo_str("FAIL pike_is_match vs pike_search on '" + pat + "' / '" + text + "'");
+        bad = bad + 1;
+    };
+    if (p_res != bt_res.matched) {
+        std::io::echo_str("FAIL pike vs backtrack on '" + pat + "' / '" + text + "'");
+        bad = bad + 1;
+    };
+    if (d_raw >= 0 and (d_raw == 1) != p_res) {
+        std::io::echo_str("FAIL dfa vs pike on '" + pat + "' / '" + text + "'");
+        bad = bad + 1;
+    };
+    if (p_anc != bt_anc.matched) {
+        std::io::echo_str("FAIL anchored pike vs backtrack on '" + pat + "' / '" + text + "'");
+        bad = bad + 1;
+    };
+    if (d_anc >= 0 and (d_anc == 1) != p_anc) {
+        std::io::echo_str("FAIL anchored dfa vs pike on '" + pat + "' / '" + text + "'");
+        bad = bad + 1;
+    };
+    if (ps_res.matched and bt_res.matched and .len(ps_res.slots) >= 2 and .len(bt_res.slots) >= 2) {
+        if (ps_res.slots[0] != bt_res.slots[0] or ps_res.slots[1] != bt_res.slots[1]) {
+            std::io::echo_str("FAIL span parity pike vs bt on '" + pat + "' / '" + text + "'");
+            bad = bad + 1;
+        };
+    };
+    return bad;
+};
+
+pro suite_engines(): int = {
+    var[mut] bad: int = 0;
+
+    // Engine dispatch selection
+    var r_dfa: libregx::regex::Regex = libregx::compile("[a-z]+\\d+") || on(_e) { return suite_report("engines", 1); };
+    var r_pike: libregx::regex::Regex = libregx::compile("\\bword\\b") || on(_e) { return suite_report("engines", 1); };
+    var r_bt: libregx::regex::Regex = libregx::compile("(\\w+)\\1") || on(_e) { return suite_report("engines", 1); };
+    var r_la: libregx::regex::Regex = libregx::compile("a(?=b)") || on(_e) { return suite_report("engines", 1); };
+    var r_at: libregx::regex::Regex = libregx::compile("(?>a+)b") || on(_e) { return suite_report("engines", 1); };
+    var r_pos: libregx::regex::Regex = libregx::compile("a++b") || on(_e) { return suite_report("engines", 1); };
+    bad = bad + expect_eq_str("engine regular -> pike+dfa", libregx::engine_name([bor]r_dfa), "pike+dfa");
+    bad = bad + expect_eq_str("engine word-bound -> pike", libregx::engine_name([bor]r_pike), "pike");
+    bad = bad + expect_eq_str("engine backref -> backtrack", libregx::engine_name([bor]r_bt), "backtrack");
+    bad = bad + expect_eq_str("engine lookahead -> backtrack", libregx::engine_name([bor]r_la), "backtrack");
+    bad = bad + expect_eq_str("engine atomic -> backtrack", libregx::engine_name([bor]r_at), "backtrack");
+    bad = bad + expect_eq_str("engine possessive -> backtrack", libregx::engine_name([bor]r_pos), "backtrack");
+
+    // Cross-engine parity matrix
+    var pats: vec[str] = {
+        "",
+        "^$",
+        "$",
+        "^|b",
+        "^$|b",
+        "^$|^a$",
+        "a^b",
+        "a$b",
+        "x^",
+        "$a",
+        "(^|x)a($|y)",
+        "a($|b)",
+        "($|a)",
+        "(^|a)",
+        "a|^",
+        "^a$",
+        "^a|b$",
+        "a|ab",
+        "ab|a",
+        "a+b*",
+        "a+?b*",
+        "[a-z]+\\d{2,4}",
+        "(foo|bar)+baz",
+        "^(https?|ftp)://[^/]+/",
+        "(?i)hello.*world$",
+        "x*y",
+        "[^0-9]+",
+    };
+    var texts: vec[str] = {
+        "",
+        "a",
+        "ab",
+        "xb",
+        "zzzfoo1234",
+        "foobarbaz",
+        "https://example.com/a",
+        "HELLO wonderful WORLD",
+        "yyyy",
+        "12345",
+        "café123",
+    };
+    var[mut] pi: int = 0;
+    while (pi < .len(pats)) {
+        var[mut] ti: int = 0;
+        while (ti < .len(texts)) {
+            bad = bad + check_parity(pats[pi], texts[ti], 0);
+            if (.len(texts[ti]) >= 2 and libregx::utf8::is_char_boundary([bor].str_bytes(texts[ti]), 1)) {
+                bad = bad + check_parity(pats[pi], texts[ti], 1);
+            };
+            ti = ti + 1;
+        };
+        pi = pi + 1;
+    };
+
+    // ReDoS pathological linear-time guarantees (PikeVM / Lazy DFA)
+    var a25: str = std::strn::repeat("a", 25);
+    var a40: str = std::strn::repeat("a", 40);
+    var bomb1: str = std::strn::repeat("a?", 25) + a25;
+    bad = bad + check_match(bomb1, a25, true);
+    bad = bad + check_match(bomb1, std::strn::repeat("a", 24), false);
+    bad = bad + check_match("(a+)+b", a40 + "c", false);
+    bad = bad + check_match("(a+)+b", a40 + "b", true);
+    bad = bad + check_match("(a|aa)+b", a40 + "c", false);
+    bad = bad + check_match("^([a-zA-Z]+)*$", a40 + "!", false);
+
+    // Empty-match loop safety in both PikeVM and Backtracker
+    bad = bad + check_match("(a*)*b", "aaab", true);
+    bad = bad + check_match("(a*)*b", "aaa", false);
+    bad = bad + check_match("(?:)*", "", true);
+    bad = bad + check_match("(a*)+", "", true);
+    bad = bad + check_match("(?=.*)(a*)*b", "aaab", true);
+    bad = bad + check_match("(?=.*)(a*)*b", "aaa", false);
+    bad = bad + check_match("(?=.*)(a*)+", "", true);
+    bad = bad + check_find("(?=.*)(a*)+", "aaa", "aaa");
+
+    return suite_report("engines", bad);
+};

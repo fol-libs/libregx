@@ -1,0 +1,17 @@
+// Main test runner for libregx.
+
+pro[] main(): int = {
+    var[mut] bad: int = 0;
+
+    bad = bad + suite_utf8_cclass();
+    bad = bad + suite_parser();
+    bad = bad + suite_match();
+    bad = bad + suite_advanced();
+    bad = bad + suite_replace_split();
+    bad = bad + suite_engines();
+    bad = bad + suite_torture();
+    bad = bad + suite_cli();
+
+    std::io::echo_str("failures: " + std::fmt::int_to_str(bad));
+    return bad;
+};

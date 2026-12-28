@@ -1,0 +1,87 @@
+// Thompson NFA / VM bytecode program types and human-readable disassembler.
+
+use std: pkg = {"std"};
+
+con[exp] OP_CHAR: int = 0;
+con[exp] OP_CHAR_CI: int = 1;
+con[exp] OP_ANY: int = 2;
+con[exp] OP_ANY_ALL: int = 3;
+con[exp] OP_CLASS: int = 4;
+con[exp] OP_SPLIT: int = 5;
+con[exp] OP_JMP: int = 6;
+con[exp] OP_SAVE: int = 7;
+con[exp] OP_ASSERT: int = 8;
+con[exp] OP_MATCH: int = 9;
+con[exp] OP_BACKREF: int = 10;
+con[exp] OP_LOOK: int = 11;
+con[exp] OP_ATOMIC: int = 12;
+con[exp] OP_LOOP_ENTER: int = 13;
+con[exp] OP_LOOP_CHECK: int = 14;
+
+con[exp] MAX_INSTS: int = 100000;
+
+typ[exp] Inst: rec = {
+    op: int,
+    arg1: int,
+    arg2: int,
+    out1: int,
+    out2: int,
+};
+
+typ[exp] SubProg: rec = {
+    start_pc: int,
+    min_bytes: int,
+    max_bytes: int,
+};
+
+typ[exp] Program: rec = {
+    pattern: str,
+    insts: vec[Inst],
+    classes: vec[cclass::CharClass],
+    sub_progs: vec[SubProg],
+    capture_count: int,
+    named_groups: map[str, int],
+    group_names: vec[str],
+    loop_count: int,
+    info: hir::Info,
+};
+
+fun make_inst(op: int, a1: int, a2: int, o1: int, o2: int): Inst = {
+    return { op = op, arg1 = a1, arg2 = a2, out1 = o1, out2 = o2 };
+};
+
+fun fmt_inst(pc: int, ins[bor]: Inst): str = {
+    var hdr: str = std::fmt::pad_int(pc, 4) + ": ";
+    when(ins.op) {
+        case(OP_CHAR) { return hdr + "CHAR U+" + std::fmt::to_hex(ins.arg1); }
+        case(OP_CHAR_CI) { return hdr + "CHAR_CI U+" + std::fmt::to_hex(ins.arg1); }
+        case(OP_ANY) { return hdr + "ANY"; }
+        case(OP_ANY_ALL) { return hdr + "ANY_ALL"; }
+        case(OP_CLASS) { return hdr + "CLASS #" + std::fmt::int_to_str(ins.arg1); }
+        case(OP_SPLIT) {
+            return hdr + "SPLIT " + std::fmt::int_to_str(ins.out1) + ", " + std::fmt::int_to_str(ins.out2);
+        }
+        case(OP_JMP) { return hdr + "JMP " + std::fmt::int_to_str(ins.out1); }
+        case(OP_SAVE) { return hdr + "SAVE " + std::fmt::int_to_str(ins.arg1); }
+        case(OP_ASSERT) { return hdr + "ASSERT " + std::fmt::int_to_str(ins.arg1); }
+        case(OP_MATCH) { return hdr + "MATCH"; }
+        case(OP_BACKREF) { return hdr + "BACKREF #" + std::fmt::int_to_str(ins.arg1); }
+        case(OP_LOOK) {
+            return hdr + "LOOK kind=" + std::fmt::int_to_str(ins.arg1) + " sub=" + std::fmt::int_to_str(ins.arg2);
+        }
+        case(OP_ATOMIC) { return hdr + "ATOMIC sub=" + std::fmt::int_to_str(ins.arg1); }
+        case(OP_LOOP_ENTER) { return hdr + "LOOP_ENTER #" + std::fmt::int_to_str(ins.arg1); }
+        case(OP_LOOP_CHECK) { return hdr + "LOOP_CHECK #" + std::fmt::int_to_str(ins.arg1); }
+        * { return hdr + "UNKNOWN"; }
+    };
+};
+
+pro[exp] dump(prog[bor]: Program): str = {
+    var[mut] out: vec[u8] = {};
+    var[mut] i: int = 0;
+    while (i < .len(prog.insts)) {
+        utf8::push_str([mut, bor]out, fmt_inst(i, [bor]prog.insts[i]) + "\n");
+        i = i + 1;
+    };
+    return .str_from_bytes(out);
+};

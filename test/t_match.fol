@@ -1,0 +1,135 @@
+// Core matching tests: literals, classes, quantifiers, alternation, anchors, and captures.
+
+pro suite_match(): int = {
+    var[mut] bad: int = 0;
+
+    // Literals and dot
+    bad = bad + check_match("", "", true);
+    bad = bad + check_match("", "abc", true);
+    bad = bad + check_match("hello", "say hello world", true);
+    bad = bad + check_match("hello", "say hi world", false);
+    bad = bad + check_match("a.c", "abc", true);
+    bad = bad + check_match("a.c", "a\nc", false);
+    bad = bad + check_match("(?s)a.c", "a\nc", true);
+    bad = bad + check_find("a.c", "a🦀c", "a🦀c");
+
+    // Character classes, ranges, leading ] and -
+    bad = bad + check_match("^[a-z0-9_]+$", "hello_42", true);
+    bad = bad + check_match("^[a-z0-9_]+$", "Hello", false);
+    bad = bad + check_match("^[^0-9]+$", "abcXYZ", true);
+    bad = bad + check_match("^[^0-9]+$", "abc5", false);
+    bad = bad + check_match("[]a]", "]", true);
+    bad = bad + check_match("[^]a]", "]", false);
+    bad = bad + check_match("[^]a]", "b", true);
+    bad = bad + check_match("[-a]", "-", true);
+    bad = bad + check_match("[a-]", "-", true);
+    bad = bad + check_match("^\\d+$", "0123456789", true);
+    bad = bad + check_match("^\\D+$", "abc!@#", true);
+    bad = bad + check_match("^\\w+$", "foo_bar_99", true);
+    bad = bad + check_match("^\\W+$", " !@#-", true);
+    bad = bad + check_match("^\\s+$", " \t\n\r", true);
+    bad = bad + check_match("^\\S+$", "abc123", true);
+    bad = bad + check_match("^\\h+$", " \t", true);
+    bad = bad + check_match("^\\h+$", "\n", false);
+    bad = bad + check_match("^[[:xdigit:]]+$", "09afAF", true);
+    bad = bad + check_match("^[[:xdigit:]]+$", "09ag", false);
+    bad = bad + check_match("^[[:^digit:]]+$", "abc", true);
+    bad = bad + check_match("^[[:^digit:]]+$", "a1c", false);
+
+    // Quantifiers: greedy vs lazy
+    bad = bad + check_find("a+", "baaab", "aaa");
+    bad = bad + check_find("a+?", "baaab", "a");
+    bad = bad + check_find("<.*>", "<b>hi</b>", "<b>hi</b>");
+    bad = bad + check_find("<.*?>", "<b>hi</b>", "<b>");
+    bad = bad + check_find("a??b", "ab", "ab");
+    bad = bad + check_find("a{2,4}", "aaaaa", "aaaa");
+    bad = bad + check_find("a{2,4}?", "aaaaa", "aa");
+    bad = bad + check_match("^a{3}$", "aaa", true);
+    bad = bad + check_match("^a{3}$", "aa", false);
+    bad = bad + check_match("^a{3}$", "aaaa", false);
+    bad = bad + check_match("^a{2,}$", "aa", true);
+    bad = bad + check_match("^a{2,}$", "a", false);
+    bad = bad + check_find("(?U)a+", "baaab", "a");
+    bad = bad + check_find("(?U)a+?", "baaab", "aaa");
+
+    // Alternation leftmost-first priority
+    bad = bad + check_find("a|ab", "ab", "a");
+    bad = bad + check_find("ab|a", "ab", "ab");
+    bad = bad + check_find("cat|dog|bird", "my dog runs", "dog");
+    bad = bad + check_find("a|", "b", "");
+    bad = bad + check_find("|a", "a", "");
+    bad = bad + check_find("a|b|", "b", "b");
+
+    // Anchors and boundaries
+    bad = bad + check_match("^abc", "abcdef", true);
+    bad = bad + check_match("^abc", "xabc", false);
+    bad = bad + check_match("abc$", "xyzabc", true);
+    bad = bad + check_match("abc$", "abcx", false);
+    bad = bad + check_match("\\Aabc\\z", "abc", true);
+    bad = bad + check_match("\\Aabc\\z", "abc\n", false);
+    bad = bad + check_match("\\Aabc\\Z", "abc\n", true);
+    bad = bad + check_match("\\Aabc\\Z", "abc", true);
+    bad = bad + check_match("(?m)^bar$", "foo\nbar\nbaz", true);
+    bad = bad + check_find_all("(?m)^\\w+$", "one\ntwo\nthree\n", "one|two|three");
+    bad = bad + check_find("\\bcat\\b", "scatter cat category", "cat");
+    bad = bad + check_match("\\bcat\\b", "scatter", false);
+    bad = bad + check_match("\\Bcat\\B", "scatter", true);
+    bad = bad + check_match("\\Bcat\\B", "cat", false);
+
+    // Captures: numbered, optional, nested, named
+    var re_date: libregx::regex::Regex = libregx::compile("(?P<y>\\d{4})-(?<m>\\d{2})-(\\d{2})") || on(_e) {
+        return suite_report("match", 1);
+    };
+    bad = bad + expect_eq_int("capture_count", libregx::capture_count([bor]re_date), 3);
+    var cap_opt: opt[libregx::regex::Captures] = libregx::captures([bor]re_date, "date: 2026-12-26!");
+    when(cap_opt) {
+        on(c) {
+            bad = bad + expect_eq_int("cap_len", libregx::cap_len([bor]c), 4);
+            bad = bad + expect_eq_str("cap 0", libregx::cap_text([bor]c, 0), "2026-12-26");
+            bad = bad + expect_eq_str("cap y", libregx::cap_name_text([bor]re_date, [bor]c, "y"), "2026");
+            bad = bad + expect_eq_str("cap m", libregx::cap_name_text([bor]re_date, [bor]c, "m"), "12");
+            bad = bad + expect_eq_str("cap 3", libregx::cap_text([bor]c, 3), "26");
+        }
+        * { bad = bad + expect_true("date captures found", false); }
+    };
+
+    var re_opt: libregx::regex::Regex = libregx::compile("(a)|(b)") || on(_e) {
+        return suite_report("match", 1);
+    };
+    var oc: opt[libregx::regex::Captures] = libregx::captures([bor]re_opt, "b");
+    when(oc) {
+        on(c) {
+            var g1: opt[libregx::regex::Match] = libregx::cap_get([bor]c, 1);
+            var[mut] g1_nil: bol = false;
+            when(g1) { on(_m) {} * { g1_nil = true; } };
+            bad = bad + expect_true("unmatched group 1 is nil", g1_nil);
+            bad = bad + expect_eq_str("matched group 2 is b", libregx::cap_text([bor]c, 2), "b");
+        }
+        * { bad = bad + expect_true("opt captures found", false); }
+    };
+
+    // Full match and find_at preserving left context
+    var re_alt: libregx::regex::Regex = libregx::compile("a|ab") || on(_e) {
+        return suite_report("match", 1);
+    };
+    bad = bad + expect_true("full_match a|ab on ab", libregx::is_full_match([bor]re_alt, "ab"));
+    bad = bad + expect_true("full_match a|ab on abc false", not libregx::is_full_match([bor]re_alt, "abc"));
+
+    var re_wb: libregx::regex::Regex = libregx::compile("\\bbar\\b") || on(_e) {
+        return suite_report("match", 1);
+    };
+    var m_at1: opt[libregx::regex::Match] = libregx::find_at([bor]re_wb, "foobar bar", 3);
+    when(m_at1) {
+        on(m) {
+            bad = bad + expect_eq_int("find_at word boundary skips foobar", m.start, 7);
+        }
+        * { bad = bad + expect_true("find_at found second bar", false); }
+    };
+
+    // Zero-width find_all
+    bad = bad + check_find_all("a*", "ab", "a||");
+    bad = bad + check_find_all("\\b", "hi there", "|||");
+    bad = bad + check_find_span("\\d+", "abc123def", 3, 6);
+
+    return suite_report("match", bad);
+};

@@ -1,0 +1,223 @@
+// On-the-fly Lazy DFA (subset construction with state caching) for fast ASCII is_match.
+
+con DFA_MAX_STATES: int = 512;
+con DFA_UNCOMPUTED: int = -1;
+con DFA_DEAD: int = -2;
+
+typ DfaState: rec = {
+    nfa_pcs: vec[int],
+    is_match: bol,
+    is_match_eof: bol,
+    trans: vec[int],
+};
+
+typ ClosureOut: rec = {
+    pcs: vec[int],
+    is_match: bol,
+    is_match_eof: bol,
+};
+
+typ DfaCache: rec = {
+    states: vec[DfaState],
+    index: map[str, int],
+};
+
+fun make_trans_row(): vec[int] = {
+    var[mut] row: vec[int] = {};
+    row.reserve(128);
+    var[mut] i: int = 0;
+    while (i < 128) {
+        row.push(DFA_UNCOMPUTED);
+        i = i + 1;
+    };
+    return row;
+};
+
+pro state_key(pcs[bor]: vec[int], is_match: bol, is_match_eof: bol): str = {
+    var[mut] out: vec[u8] = {};
+    if (is_match) { out.push(77); } else { out.push(45); };
+    if (is_match_eof) { out.push(69); } else { out.push(45); };
+    var[mut] i: int = 0;
+    while (i < .len(pcs)) {
+        out.push(44);
+        utf8::push_str([mut, bor]out, std::fmt::int_to_str(pcs[i]));
+        i = i + 1;
+    };
+    return .str_from_bytes(out);
+};
+
+// Compute NFA epsilon-closure for DFA subset construction under (at_start, at_eof).
+pro dfa_closure(prog[bor]: nfa::Program, seeds[bor]: vec[int], at_start: bol): ClosureOut = {
+    var plen: int = .len(prog.insts);
+    var[mut] seen: vec[bol] = {};
+    seen.reserve(plen);
+    var[mut] i: int = 0;
+    while (i < plen) { seen.push(false); i = i + 1; };
+
+    var[mut] pcs: vec[int] = {};
+    var[mut] stack: vec[int] = {};
+    i = 0;
+    while (i < .len(seeds)) { stack.push(seeds[i]); i = i + 1; };
+
+    var[mut] is_m: bol = false;
+    while (.len(stack) > 0) {
+        var top_opt: opt[int] = stack.pop();
+        var[mut] pc: int = -1;
+        when(top_opt) { on(v) { pc = v; } * {} };
+        if (pc >= 0 and pc < plen and not seen[pc]) {
+            seen[pc] = true;
+            var ins: nfa::Inst = prog.insts[pc];
+            if (ins.op == nfa::OP_MATCH) {
+                is_m = true;
+            } else if (ins.op == nfa::OP_JMP) {
+                stack.push(ins.out1);
+            } else if (ins.op == nfa::OP_SPLIT) {
+                stack.push(ins.out2);
+                stack.push(ins.out1);
+            } else if (ins.op == nfa::OP_SAVE or ins.op == nfa::OP_LOOP_ENTER or ins.op == nfa::OP_LOOP_CHECK) {
+                stack.push(pc + 1);
+            } else if (ins.op == nfa::OP_ASSERT) {
+                if (ins.arg1 == ast::ANCHOR_START_TEXT and at_start) {
+                    stack.push(pc + 1);
+                };
+            } else {
+                pcs.push(pc);
+            };
+        };
+    };
+
+    var[mut] is_eof: bol = is_m;
+    if (not is_eof) {
+        var[mut] seen_e: vec[bol] = {};
+        seen_e.reserve(plen);
+        i = 0;
+        while (i < plen) { seen_e.push(false); i = i + 1; };
+        var[mut] estack: vec[int] = {};
+        i = 0;
+        while (i < .len(seeds)) { estack.push(seeds[i]); i = i + 1; };
+        while (.len(estack) > 0) {
+            var top_opt: opt[int] = estack.pop();
+            var[mut] pc: int = -1;
+            when(top_opt) { on(v) { pc = v; } * {} };
+            if (pc >= 0 and pc < plen and not seen_e[pc]) {
+                seen_e[pc] = true;
+                var ins: nfa::Inst = prog.insts[pc];
+                if (ins.op == nfa::OP_MATCH) {
+                    is_eof = true;
+                    break;
+                } else if (ins.op == nfa::OP_JMP) {
+                    estack.push(ins.out1);
+                } else if (ins.op == nfa::OP_SPLIT) {
+                    estack.push(ins.out2);
+                    estack.push(ins.out1);
+                } else if (ins.op == nfa::OP_SAVE or ins.op == nfa::OP_LOOP_ENTER or ins.op == nfa::OP_LOOP_CHECK) {
+                    estack.push(pc + 1);
+                } else if (ins.op == nfa::OP_ASSERT) {
+                    if ((ins.arg1 == ast::ANCHOR_START_TEXT and at_start) or ins.arg1 == ast::ANCHOR_END_TEXT) {
+                        estack.push(pc + 1);
+                    };
+                };
+            };
+        };
+    };
+
+    pcs.sort();
+    return { pcs = [mov]pcs, is_match = is_m, is_match_eof = is_eof };
+};
+
+pro dfa_intern(cache[mut, bor]: DfaCache, cl: ClosureOut): int = {
+    if (.len(cl.pcs) == 0 and not cl.is_match and not cl.is_match_eof) {
+        return DFA_DEAD;
+    };
+    var key: str = state_key([bor]cl.pcs, cl.is_match, cl.is_match_eof);
+    var existing: opt[int] = cache.index.get(key);
+    when(existing) {
+        on(sid) { return sid; }
+        * { }
+    };
+    if (.len(cache.states) >= DFA_MAX_STATES) { return -3; };
+    var sid: int = .len(cache.states);
+    cache.states.push({
+        nfa_pcs = [mov]cl.pcs,
+        is_match = cl.is_match,
+        is_match_eof = cl.is_match_eof,
+        trans = make_trans_row(),
+    });
+    var _old: opt[int] = cache.index.insert(key, sid);
+    return sid;
+};
+
+// Return 1 on match, 0 on no match, or -1 to fall back to PikeVM (non-ASCII or cache full).
+pro[exp] dfa_is_match(
+    prog[bor]: nfa::Program,
+    bytes[bor]: vec[u8],
+    start_pos: int,
+    anchored: bol,
+): int = {
+    if (prog.info.needs_backtrack or prog.info.has_complex_assert) { return -1; };
+    var n: int = .len(bytes);
+    if (start_pos < 0 or start_pos > n or not utf8::is_char_boundary(bytes, start_pos)) { return 0; };
+    if (prog.info.anchored_start and start_pos > 0) { return 0; };
+    if (n - start_pos < prog.info.min_bytes) { return 0; };
+
+    var[mut] pos: int = start_pos;
+    if (not anchored) {
+        var cand: int = find_candidate([bor]prog.info, bytes, pos);
+        if (cand < 0 or n - cand < prog.info.min_bytes) { return 0; };
+        pos = cand;
+    };
+
+    var[mut] cache: DfaCache = { states = {}, index = {} };
+    var init_seeds: vec[int] = { 0 };
+    var start_cl: ClosureOut = dfa_closure(prog, [bor]init_seeds, pos == 0);
+    if (start_cl.is_match) { return 1; };
+    var start_id: int = dfa_intern([mut, bor]cache, [mov]start_cl);
+    if (start_id == -3) { return -1; };
+    if (start_id == DFA_DEAD) {
+        if (anchored or prog.info.anchored_start) { return 0; };
+    };
+
+    var keep_unanchored: bol = not anchored and not prog.info.anchored_start;
+    var[mut] cur: int = start_id;
+    while (pos < n) {
+        var b: int = .widen(bytes[pos]);
+        if (b >= 128) { return -1; };
+        if (cur == DFA_DEAD) {
+            if (not keep_unanchored) { return 0; };
+            var cand2: int = find_candidate([bor]prog.info, bytes, pos);
+            if (cand2 < 0 or n - cand2 < prog.info.min_bytes) { return 0; };
+            pos = cand2;
+            b = .widen(bytes[pos]);
+            if (b >= 128) { return -1; };
+            var restart_cl: ClosureOut = dfa_closure(prog, [bor]init_seeds, false);
+            if (restart_cl.is_match) { return 1; };
+            cur = dfa_intern([mut, bor]cache, [mov]restart_cl);
+            if (cur == -3) { return -1; };
+            if (cur == DFA_DEAD) { return 0; };
+        };
+        var[mut] next_id: int = cache.states[cur].trans[b];
+        if (next_id == DFA_UNCOMPUTED) {
+            var[mut] next_seeds: vec[int] = {};
+            var pcs: vec[int] = cache.states[cur].nfa_pcs;
+            var[mut] i: int = 0;
+            while (i < .len(pcs)) {
+                var pc: int = pcs[i];
+                var ins: nfa::Inst = prog.insts[pc];
+                if (match_char_inst(prog, [bor]ins, b)) {
+                    next_seeds.push(pc + 1);
+                };
+                i = i + 1;
+            };
+            if (keep_unanchored) { next_seeds.push(0); };
+            var cl: ClosureOut = dfa_closure(prog, [bor]next_seeds, false);
+            next_id = dfa_intern([mut, bor]cache, [mov]cl);
+            if (next_id == -3) { return -1; };
+            cache.states[cur].trans[b] = next_id;
+        };
+        cur = next_id;
+        if (cur >= 0 and cache.states[cur].is_match) { return 1; };
+        pos = pos + 1;
+    };
+    if (cur >= 0 and cache.states[cur].is_match_eof) { return 1; };
+    return 0;
+};

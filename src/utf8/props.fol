@@ -1,0 +1,203 @@
+// ASCII and Unicode character property classification and simple case folding.
+
+con[exp] PROP_DIGIT: int = 1;
+con[exp] PROP_WORD: int = 2;
+con[exp] PROP_SPACE: int = 3;
+con[exp] PROP_HSPACE: int = 4;
+con[exp] PROP_ALPHA: int = 5;
+con[exp] PROP_UPPER: int = 6;
+con[exp] PROP_LOWER: int = 7;
+con[exp] PROP_ALNUM: int = 8;
+con[exp] PROP_PUNCT: int = 9;
+con[exp] PROP_CNTRL: int = 10;
+con[exp] PROP_GRAPH: int = 11;
+con[exp] PROP_PRINT: int = 12;
+con[exp] PROP_MARK: int = 13;
+
+fun[exp] is_ascii_digit(cp: int): bol = {
+    return cp >= 48 and cp <= 57;
+};
+
+fun[exp] is_ascii_upper(cp: int): bol = {
+    return cp >= 65 and cp <= 90;
+};
+
+fun[exp] is_ascii_lower(cp: int): bol = {
+    return cp >= 97 and cp <= 122;
+};
+
+fun[exp] is_ascii_alpha(cp: int): bol = {
+    return is_ascii_upper(cp) or is_ascii_lower(cp);
+};
+
+fun[exp] is_ascii_alnum(cp: int): bol = {
+    return is_ascii_alpha(cp) or is_ascii_digit(cp);
+};
+
+fun[exp] is_ascii_word(cp: int): bol = {
+    return is_ascii_alnum(cp) or cp == 95;
+};
+
+fun[exp] is_ascii_space(cp: int): bol = {
+    return cp == 32 or (cp >= 9 and cp <= 13);
+};
+
+fun[exp] is_ascii_blank(cp: int): bol = {
+    return cp == 32 or cp == 9;
+};
+
+fun[exp] is_ascii_xdigit(cp: int): bol = {
+    return is_ascii_digit(cp) or (cp >= 65 and cp <= 70) or (cp >= 97 and cp <= 102);
+};
+
+fun[exp] is_ascii_cntrl(cp: int): bol = {
+    return (cp >= 0 and cp <= 31) or cp == 127;
+};
+
+fun[exp] is_ascii_graph(cp: int): bol = {
+    return cp >= 33 and cp <= 126;
+};
+
+fun[exp] is_ascii_print(cp: int): bol = {
+    return cp >= 32 and cp <= 126;
+};
+
+fun[exp] is_ascii_punct(cp: int): bol = {
+    return is_ascii_graph(cp) and not is_ascii_alnum(cp);
+};
+
+fun[exp] is_unicode_mark(cp: int): bol = {
+    if (cp >= 768 and cp <= 879) { return true; };
+    if (cp >= 1155 and cp <= 1161) { return true; };
+    if (cp >= 1425 and cp <= 1469) { return true; };
+    if (cp >= 1552 and cp <= 1562) { return true; };
+    if (cp >= 1611 and cp <= 1631) { return true; };
+    if (cp >= 1750 and cp <= 1773) { return true; };
+    if (cp >= 1840 and cp <= 1866) { return true; };
+    if (cp >= 2304 and cp <= 2307) { return true; };
+    if (cp >= 2362 and cp <= 2381) { return true; };
+    if (cp >= 3633 and cp <= 3642) { return true; };
+    if (cp >= 3655 and cp <= 3662) { return true; };
+    if (cp >= 6832 and cp <= 6911) { return true; };
+    if (cp >= 7616 and cp <= 7679) { return true; };
+    if (cp >= 8400 and cp <= 8447) { return true; };
+    if (cp >= 65056 and cp <= 65071) { return true; };
+    return false;
+};
+
+fun[exp] is_unicode_digit(cp: int): bol = {
+    if (cp < 128) { return is_ascii_digit(cp); };
+    if (not is_valid_scalar(cp)) { return false; };
+    return .chr_is_digit(.int_to_chr(cp));
+};
+
+fun[exp] is_unicode_alpha(cp: int): bol = {
+    if (cp < 128) { return is_ascii_alpha(cp); };
+    if (not is_valid_scalar(cp)) { return false; };
+    return .chr_is_alpha(.int_to_chr(cp));
+};
+
+fun[exp] is_unicode_upper(cp: int): bol = {
+    if (cp < 128) { return is_ascii_upper(cp); };
+    if (not is_valid_scalar(cp)) { return false; };
+    var c: chr = .int_to_chr(cp);
+    return .chr_is_alpha(c) and .chr_lower(c) != c;
+};
+
+fun[exp] is_unicode_lower(cp: int): bol = {
+    if (cp < 128) { return is_ascii_lower(cp); };
+    if (not is_valid_scalar(cp)) { return false; };
+    var c: chr = .int_to_chr(cp);
+    return .chr_is_alpha(c) and .chr_upper(c) != c;
+};
+
+fun[exp] is_unicode_alnum(cp: int): bol = {
+    return is_unicode_alpha(cp) or is_unicode_digit(cp);
+};
+
+fun[exp] is_unicode_word(cp: int): bol = {
+    if (cp < 128) { return is_ascii_word(cp); };
+    if (is_unicode_alnum(cp) or is_unicode_mark(cp)) { return true; };
+    return cp == 8255 or cp == 8256 or cp == 8276 or cp == 65075 or cp == 65076 or cp == 65101 or cp == 65102 or cp == 65103 or cp == 65343;
+};
+
+fun[exp] is_unicode_space(cp: int): bol = {
+    if (cp < 128) { return is_ascii_space(cp); };
+    if (not is_valid_scalar(cp)) { return false; };
+    return .chr_is_space(.int_to_chr(cp));
+};
+
+fun[exp] is_unicode_hspace(cp: int): bol = {
+    if (cp == 32 or cp == 9 or cp == 160 or cp == 5760) { return true; };
+    if (cp >= 8192 and cp <= 8202) { return true; };
+    return cp == 8239 or cp == 8287 or cp == 12288;
+};
+
+fun[exp] is_unicode_cntrl(cp: int): bol = {
+    if (cp < 128) { return is_ascii_cntrl(cp); };
+    return cp >= 128 and cp <= 159;
+};
+
+fun[exp] is_unicode_punct(cp: int): bol = {
+    if (cp < 128) { return is_ascii_punct(cp); };
+    if (cp >= 161 and cp <= 191) { return cp != 170 and cp != 181 and cp != 186; };
+    if (cp >= 8192 and cp <= 8303) { return not is_unicode_space(cp); };
+    if (cp >= 12289 and cp <= 12351) { return true; };
+    if (cp >= 65072 and cp <= 65131) { return true; };
+    return false;
+};
+
+fun[exp] is_unicode_graph(cp: int): bol = {
+    if (cp < 128) { return is_ascii_graph(cp); };
+    return is_valid_scalar(cp) and not is_unicode_space(cp) and not is_unicode_cntrl(cp);
+};
+
+fun[exp] is_unicode_print(cp: int): bol = {
+    if (cp < 128) { return is_ascii_print(cp); };
+    return is_unicode_graph(cp) or is_unicode_hspace(cp);
+};
+
+fun[exp] is_word_char(cp: int, unicode: bol): bol = {
+    if (cp < 0) { return false; };
+    if (not unicode) { return is_ascii_word(cp); };
+    return is_unicode_word(cp);
+};
+
+fun[exp] fold_char(cp: int, unicode: bol): int = {
+    if (cp >= 65 and cp <= 90) { return cp + 32; };
+    if (cp < 128 or not unicode) { return cp; };
+    if (cp == 8490) { return 107; };
+    if (cp == 383) { return 115; };
+    if (not is_valid_scalar(cp)) { return cp; };
+    return .chr_to_int(.chr_lower(.int_to_chr(cp)));
+};
+
+fun[exp] chars_eq_ci(a: int, b: int, unicode: bol): bol = {
+    if (a == b) { return true; };
+    return fold_char(a, unicode) == fold_char(b, unicode);
+};
+
+fun[exp] match_prop(prop_id: int, cp: int): bol = {
+    var neg: bol = prop_id < 0;
+    var[mut] id: int = prop_id;
+    if (neg) { id = 0 - prop_id; };
+    var[mut] hit: bol = false;
+    when(id) {
+        case(PROP_DIGIT) { hit = is_unicode_digit(cp); }
+        case(PROP_WORD) { hit = is_unicode_word(cp); }
+        case(PROP_SPACE) { hit = is_unicode_space(cp); }
+        case(PROP_HSPACE) { hit = is_unicode_hspace(cp); }
+        case(PROP_ALPHA) { hit = is_unicode_alpha(cp); }
+        case(PROP_UPPER) { hit = is_unicode_upper(cp); }
+        case(PROP_LOWER) { hit = is_unicode_lower(cp); }
+        case(PROP_ALNUM) { hit = is_unicode_alnum(cp); }
+        case(PROP_PUNCT) { hit = is_unicode_punct(cp); }
+        case(PROP_CNTRL) { hit = is_unicode_cntrl(cp); }
+        case(PROP_GRAPH) { hit = is_unicode_graph(cp); }
+        case(PROP_PRINT) { hit = is_unicode_print(cp); }
+        case(PROP_MARK) { hit = is_unicode_mark(cp); }
+        * { hit = false; }
+    };
+    if (neg) { return not hit; };
+    return hit;
+};

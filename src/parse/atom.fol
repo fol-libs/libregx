@@ -1,0 +1,419 @@
+// Atom parsing: literals, escapes, hex/unicode, \Q..\E, groups, flags, lookarounds, backrefs.
+
+pro parse_hex_fixed(p[mut, bor]: Parser, count: int, start_off: int): int / ast::Error = {
+    var[mut] acc: int = 0;
+    var[mut] i: int = 0;
+    while (i < count) {
+        var b: int = peek_byte([bor]p);
+        var d: int = utf8::hex_val(b);
+        if (d < 0) { report err_at([bor]p, start_off, "invalid hex escape"); };
+        acc = acc * 16 + d;
+        p.pos = p.pos + 1;
+        i = i + 1;
+    };
+    if (not utf8::is_valid_scalar(acc)) {
+        report err_at([bor]p, start_off, "invalid Unicode scalar in escape");
+    };
+    return acc;
+};
+
+pro parse_hex_braced(p[mut, bor]: Parser, start_off: int): int / ast::Error = {
+    p.pos = p.pos + 1;
+    var[mut] acc: int = 0;
+    var[mut] digits: int = 0;
+    while (p.pos < p.size) {
+        var b: int = peek_byte([bor]p);
+        if (b == 125) {
+            p.pos = p.pos + 1;
+            if (digits == 0) { report err_at([bor]p, start_off, "empty braced hex escape"); };
+            if (not utf8::is_valid_scalar(acc)) {
+                report err_at([bor]p, start_off, "invalid Unicode scalar in escape");
+            };
+            return acc;
+        };
+        var d: int = utf8::hex_val(b);
+        if (d < 0) { report err_at([bor]p, p.pos, "invalid hex digit in braced escape"); };
+        if (digits >= 6) { report err_at([bor]p, p.pos, "braced hex escape too long"); };
+        acc = acc * 16 + d;
+        digits = digits + 1;
+        p.pos = p.pos + 1;
+    };
+    report err_at([bor]p, start_off, "unterminated braced hex escape");
+};
+
+// Parse single-char escape code point after '\', or -1 if not a char escape.
+pro parse_char_escape(p[mut, bor]: Parser, esc_off: int): int / ast::Error = {
+    var b: int = peek_byte([bor]p);
+    if (b < 0) { report err_at([bor]p, esc_off, "trailing backslash"); };
+    if (b == 97) { p.pos = p.pos + 1; return 7; };
+    if (b == 102) { p.pos = p.pos + 1; return 12; };
+    if (b == 110) { p.pos = p.pos + 1; return 10; };
+    if (b == 114) { p.pos = p.pos + 1; return 13; };
+    if (b == 116) { p.pos = p.pos + 1; return 9; };
+    if (b == 118) { p.pos = p.pos + 1; return 11; };
+    if (b == 48) { p.pos = p.pos + 1; return 0; };
+    if (b == 120) {
+        p.pos = p.pos + 1;
+        if (peek_byte([bor]p) == 123) { return parse_hex_braced(p, esc_off) || report; };
+        return parse_hex_fixed(p, 2, esc_off) || report;
+    };
+    if (b == 117) {
+        p.pos = p.pos + 1;
+        if (peek_byte([bor]p) == 123) { return parse_hex_braced(p, esc_off) || report; };
+        return parse_hex_fixed(p, 4, esc_off) || report;
+    };
+    if (b == 85) {
+        p.pos = p.pos + 1;
+        return parse_hex_fixed(p, 8, esc_off) || report;
+    };
+    if (b == 99) {
+        p.pos = p.pos + 1;
+        var cb: int = peek_byte([bor]p);
+        if (not utf8::is_ascii_alpha(cb)) {
+            report err_at([bor]p, esc_off, "invalid control escape \\c");
+        };
+        p.pos = p.pos + 1;
+        return .bit_and(cb, 31);
+    };
+    return -1;
+};
+
+pro parse_group_name(p[mut, bor]: Parser, delim: int, start_off: int): str / ast::Error = {
+    var name_start: int = p.pos;
+    while (p.pos < p.size and peek_byte([bor]p) != delim) {
+        var b: int = peek_byte([bor]p);
+        if (p.pos == name_start) {
+            if (not (utf8::is_ascii_alpha(b) or b == 95)) {
+                report err_at([bor]p, p.pos, "invalid capture group name start");
+            };
+        } else {
+            if (not utf8::is_ascii_word(b)) {
+                report err_at([bor]p, p.pos, "invalid character in capture group name");
+            };
+        };
+        p.pos = p.pos + 1;
+    };
+    if (p.pos >= p.size or peek_byte([bor]p) != delim) {
+        report err_at([bor]p, start_off, "unterminated capture group name");
+    };
+    if (p.pos == name_start) {
+        report err_at([bor]p, start_off, "empty capture group name");
+    };
+    var name: str = utf8::slice_str([bor]p.bytes, name_start, p.pos);
+    p.pos = p.pos + 1;
+    return name;
+};
+
+pro parse_unicode_prop_escape(p[mut, bor]: Parser, negated: bol, esc_off: int): cclass::CharClass / ast::Error = {
+    var[mut] name: str = "";
+    if (peek_byte([bor]p) == 123) {
+        p.pos = p.pos + 1;
+        var s: int = p.pos;
+        while (p.pos < p.size and peek_byte([bor]p) != 125) {
+            p.pos = p.pos + 1;
+        };
+        if (p.pos >= p.size) { report err_at([bor]p, esc_off, "unterminated \\p{...} property"); };
+        name = utf8::slice_str([bor]p.bytes, s, p.pos);
+        p.pos = p.pos + 1;
+    } else {
+        var ch: int = peek_byte([bor]p);
+        if (not utf8::is_ascii_alpha(ch)) {
+            report err_at([bor]p, esc_off, "expected property name after \\p");
+        };
+        name = utf8::encode_cp(ch);
+        p.pos = p.pos + 1;
+    };
+    var res: opt[cclass::CharClass] = cclass::unicode_property(name, negated);
+    when(res) {
+        on(cc) {
+            if (p.flags.case_insensitive) {
+                return cclass::fold_case([bor]cc, p.flags.unicode);
+            };
+            return cc;
+        }
+        * { report err_at([bor]p, esc_off, "unknown Unicode property '" + name + "'"); }
+    };
+};
+
+pro parse_literal_quote(p[mut, bor]: Parser): int = {
+    var[mut] items: vec[int] = {};
+    while (p.pos < p.size) {
+        if (peek_byte([bor]p) == 92 and peek_at([bor]p, 1) == 69) {
+            p.pos = p.pos + 2;
+            break;
+        };
+        var ch: utf8::Utf8Char = utf8::decode_at([bor]p.bytes, p.pos);
+        p.pos = p.pos + ch.width;
+        items.push(ast::node_char([mut, bor]p.tree, ch.cp, p.flags.case_insensitive, p.flags.unicode));
+    };
+    return ast::node_concat([mut, bor]p.tree, [mov]items);
+};
+
+pro parse_escape_atom(p[mut, bor]: Parser): int / ast::Error = {
+    var esc_off: int = p.pos;
+    p.pos = p.pos + 1;
+    var b: int = peek_byte([bor]p);
+    if (b < 0) { report err_at([bor]p, esc_off, "trailing backslash"); };
+    if (b == 81) {
+        p.pos = p.pos + 1;
+        return parse_literal_quote(p);
+    };
+    if (b == 65) { p.pos = p.pos + 1; return ast::node_anchor([mut, bor]p.tree, ast::ANCHOR_START_TEXT); };
+    if (b == 122) { p.pos = p.pos + 1; return ast::node_anchor([mut, bor]p.tree, ast::ANCHOR_END_TEXT); };
+    if (b == 90) { p.pos = p.pos + 1; return ast::node_anchor([mut, bor]p.tree, ast::ANCHOR_END_TEXT_NL); };
+    if (b == 98) {
+        p.pos = p.pos + 1;
+        if (p.flags.unicode) { return ast::node_anchor([mut, bor]p.tree, ast::ANCHOR_WORD); };
+        return ast::node_anchor([mut, bor]p.tree, ast::ANCHOR_ASCII_WORD);
+    };
+    if (b == 66) {
+        p.pos = p.pos + 1;
+        if (p.flags.unicode) { return ast::node_anchor([mut, bor]p.tree, ast::ANCHOR_NON_WORD); };
+        return ast::node_anchor([mut, bor]p.tree, ast::ANCHOR_ASCII_NON_WORD);
+    };
+    if (b >= 49 and b <= 57) {
+        p.pos = p.pos + 1;
+        return ast::node_backref([mut, bor]p.tree, b - 48, "", p.flags.case_insensitive, p.flags.unicode);
+    };
+    if (b == 107) {
+        p.pos = p.pos + 1;
+        if (peek_byte([bor]p) != 60) { report err_at([bor]p, esc_off, "expected '<name>' after \\k"); };
+        p.pos = p.pos + 1;
+        var gname: str = parse_group_name(p, 62, esc_off) || report;
+        return ast::node_backref([mut, bor]p.tree, 0, gname, p.flags.case_insensitive, p.flags.unicode);
+    };
+    if (b == 103) {
+        p.pos = p.pos + 1;
+        var delim_open: int = peek_byte([bor]p);
+        if (delim_open != 123 and delim_open != 60) {
+            report err_at([bor]p, esc_off, "expected '{...}' or '<...>' after \\g");
+        };
+        var[mut] delim_close: int = 125;
+        if (delim_open == 60) { delim_close = 62; };
+        p.pos = p.pos + 1;
+        var first_b: int = peek_byte([bor]p);
+        if (utf8::is_ascii_digit(first_b)) {
+            var num: int = read_uint(p);
+            if (peek_byte([bor]p) != delim_close) {
+                report err_at([bor]p, esc_off, "unterminated \\g backreference");
+            };
+            p.pos = p.pos + 1;
+            return ast::node_backref([mut, bor]p.tree, num, "", p.flags.case_insensitive, p.flags.unicode);
+        };
+        var gname: str = parse_group_name(p, delim_close, esc_off) || report;
+        return ast::node_backref([mut, bor]p.tree, 0, gname, p.flags.case_insensitive, p.flags.unicode);
+    };
+    if (b == 112 or b == 80) {
+        p.pos = p.pos + 1;
+        var cc: cclass::CharClass = parse_unicode_prop_escape(p, b == 80, esc_off) || report;
+        return ast::node_class([mut, bor]p.tree, [mov]cc);
+    };
+    var short_cc: opt[cclass::CharClass] = cclass::shorthand(b, p.flags.unicode);
+    when(short_cc) {
+        on(cc) {
+            p.pos = p.pos + 1;
+            return ast::node_class([mut, bor]p.tree, [mov]cc);
+        }
+        * { }
+    };
+    var cp: int = parse_char_escape(p, esc_off) || report;
+    if (cp >= 0) {
+        return ast::node_char([mut, bor]p.tree, cp, p.flags.case_insensitive, p.flags.unicode);
+    };
+    var ch: utf8::Utf8Char = utf8::decode_at([bor]p.bytes, p.pos);
+    p.pos = p.pos + ch.width;
+    return ast::node_char([mut, bor]p.tree, ch.cp, p.flags.case_insensitive, p.flags.unicode);
+};
+
+pro apply_flag_char(flags[mut, bor]: ast::Flags, ch: int, enable: bol): bol = {
+    if (ch == 105) { flags.case_insensitive = enable; return true; };
+    if (ch == 109) { flags.multi_line = enable; return true; };
+    if (ch == 115) { flags.dot_all = enable; return true; };
+    if (ch == 120) { flags.extended = enable; return true; };
+    if (ch == 85) { flags.swap_greed = enable; return true; };
+    if (ch == 117) { flags.unicode = enable; return true; };
+    return false;
+};
+
+pro register_capture(p[mut, bor]: Parser, name: str, start_off: int): int / ast::Error = {
+    p.tree.capture_count = p.tree.capture_count + 1;
+    var gid: int = p.tree.capture_count;
+    p.tree.group_names.push(name);
+    if (.len(name) > 0) {
+        if (p.tree.named_groups.contains(name)) {
+            report err_at([bor]p, start_off, "duplicate capture group name '" + name + "'");
+        };
+        var _old: opt[int] = p.tree.named_groups.insert(name, gid);
+    };
+    return gid;
+};
+
+pro parse_group_body(p[mut, bor]: Parser, open_off: int): int / ast::Error = {
+    var inner: int = parse_alt(p) || report;
+    if (peek_byte([bor]p) != 41) {
+        report err_at([bor]p, open_off, "unclosed group '('");
+    };
+    p.pos = p.pos + 1;
+    return inner;
+};
+
+pro parse_special_group(p[mut, bor]: Parser, open_off: int): int / ast::Error = {
+    var b: int = peek_byte([bor]p);
+    if (b == 35) {
+        p.pos = p.pos + 1;
+        while (p.pos < p.size and peek_byte([bor]p) != 41) {
+            if (peek_byte([bor]p) == 92 and p.pos + 1 < p.size) { p.pos = p.pos + 2; }
+            else { p.pos = p.pos + 1; };
+        };
+        if (peek_byte([bor]p) != 41) { report err_at([bor]p, open_off, "unclosed comment group"); };
+        p.pos = p.pos + 1;
+        return -1;
+    };
+    if (b == 58) {
+        p.pos = p.pos + 1;
+        return parse_group_body(p, open_off) || report;
+    };
+    if (b == 62) {
+        p.pos = p.pos + 1;
+        var inner: int = parse_group_body(p, open_off) || report;
+        return ast::node_atomic([mut, bor]p.tree, inner);
+    };
+    if (b == 61) {
+        p.pos = p.pos + 1;
+        var inner: int = parse_group_body(p, open_off) || report;
+        return ast::node_look([mut, bor]p.tree, inner, ast::LOOK_POS_AHEAD);
+    };
+    if (b == 33) {
+        p.pos = p.pos + 1;
+        var inner: int = parse_group_body(p, open_off) || report;
+        return ast::node_look([mut, bor]p.tree, inner, ast::LOOK_NEG_AHEAD);
+    };
+    if (b == 60) {
+        var b2: int = peek_at([bor]p, 1);
+        if (b2 == 61) {
+            p.pos = p.pos + 2;
+            var inner: int = parse_group_body(p, open_off) || report;
+            return ast::node_look([mut, bor]p.tree, inner, ast::LOOK_POS_BEHIND);
+        };
+        if (b2 == 33) {
+            p.pos = p.pos + 2;
+            var inner: int = parse_group_body(p, open_off) || report;
+            return ast::node_look([mut, bor]p.tree, inner, ast::LOOK_NEG_BEHIND);
+        };
+        p.pos = p.pos + 1;
+        var name: str = parse_group_name(p, 62, open_off) || report;
+        var gid: int = register_capture(p, name, open_off) || report;
+        var inner: int = parse_group_body(p, open_off) || report;
+        return ast::node_capture([mut, bor]p.tree, inner, gid, name);
+    };
+    if (b == 80) {
+        var b2: int = peek_at([bor]p, 1);
+        if (b2 == 60) {
+            p.pos = p.pos + 2;
+            var name: str = parse_group_name(p, 62, open_off) || report;
+            var gid: int = register_capture(p, name, open_off) || report;
+            var inner: int = parse_group_body(p, open_off) || report;
+            return ast::node_capture([mut, bor]p.tree, inner, gid, name);
+        };
+        if (b2 == 61) {
+            p.pos = p.pos + 2;
+            var name: str = parse_group_name(p, 41, open_off) || report;
+            return ast::node_backref([mut, bor]p.tree, 0, name, p.flags.case_insensitive, p.flags.unicode);
+        };
+        report err_at([bor]p, open_off, "invalid (?P...) syntax");
+    };
+    // Inline flags: (?imsxUu-imsxUu) or (?imsxUu-imsxUu:...)
+    var[mut] next_flags: ast::Flags = p.flags;
+    var[mut] enabling: bol = true;
+    var[mut] saw_any: bol = false;
+    while (p.pos < p.size) {
+        var fc: int = peek_byte([bor]p);
+        if (fc == 45) {
+            if (not enabling) { report err_at([bor]p, p.pos, "duplicate '-' in flags"); };
+            enabling = false;
+            p.pos = p.pos + 1;
+        } else if (fc == 41) {
+            if (not saw_any) { report err_at([bor]p, open_off, "empty flag group"); };
+            p.pos = p.pos + 1;
+            p.flags = next_flags;
+            return -1;
+        } else if (fc == 58) {
+            p.pos = p.pos + 1;
+            var saved: ast::Flags = p.flags;
+            p.flags = next_flags;
+            var inner: int = parse_group_body(p, open_off) || on(e) {
+                p.flags = saved;
+                report e;
+            };
+            p.flags = saved;
+            return inner;
+        } else if (apply_flag_char([mut, bor]next_flags, fc, enabling)) {
+            saw_any = true;
+            p.pos = p.pos + 1;
+        } else {
+            report err_at([bor]p, p.pos, "unknown inline flag");
+        };
+    };
+    report err_at([bor]p, open_off, "unclosed flag group");
+};
+
+pro parse_group(p[mut, bor]: Parser): int / ast::Error = {
+    var open_off: int = p.pos;
+    p.pos = p.pos + 1;
+    p.depth = p.depth + 1;
+    if (p.depth > MAX_DEPTH) {
+        p.depth = p.depth - 1;
+        report err_at([bor]p, open_off, "group nesting exceeds maximum depth");
+    };
+    var[mut] res: int = -1;
+    if (peek_byte([bor]p) == 63) {
+        p.pos = p.pos + 1;
+        res = parse_special_group(p, open_off) || on(e) {
+            p.depth = p.depth - 1;
+            report e;
+        };
+    } else {
+        var gid: int = register_capture(p, "", open_off) || on(e) {
+            p.depth = p.depth - 1;
+            report e;
+        };
+        var inner: int = parse_group_body(p, open_off) || on(e) {
+            p.depth = p.depth - 1;
+            report e;
+        };
+        res = ast::node_capture([mut, bor]p.tree, inner, gid, "");
+    };
+    p.depth = p.depth - 1;
+    return res;
+};
+
+pro parse_atom(p[mut, bor]: Parser): int / ast::Error = {
+    var b: int = peek_byte([bor]p);
+    if (b == 46) {
+        p.pos = p.pos + 1;
+        return ast::node_any([mut, bor]p.tree, p.flags.dot_all);
+    };
+    if (b == 94) {
+        p.pos = p.pos + 1;
+        if (p.flags.multi_line) { return ast::node_anchor([mut, bor]p.tree, ast::ANCHOR_START_LINE); };
+        return ast::node_anchor([mut, bor]p.tree, ast::ANCHOR_START_TEXT);
+    };
+    if (b == 36) {
+        p.pos = p.pos + 1;
+        if (p.flags.multi_line) { return ast::node_anchor([mut, bor]p.tree, ast::ANCHOR_END_LINE); };
+        return ast::node_anchor([mut, bor]p.tree, ast::ANCHOR_END_TEXT);
+    };
+    if (b == 91) {
+        var cc: cclass::CharClass = parse_char_class(p) || report;
+        return ast::node_class([mut, bor]p.tree, [mov]cc);
+    };
+    if (b == 40) {
+        return parse_group(p) || report;
+    };
+    if (b == 92) {
+        return parse_escape_atom(p) || report;
+    };
+    var ch: utf8::Utf8Char = utf8::decode_at([bor]p.bytes, p.pos);
+    p.pos = p.pos + ch.width;
+    return ast::node_char([mut, bor]p.tree, ch.cp, p.flags.case_insensitive, p.flags.unicode);
+};

@@ -1,0 +1,133 @@
+// Advanced feature tests: backreferences, lookarounds, atomic, possessives, Unicode, flags.
+
+pro suite_advanced(): int = {
+    var[mut] bad: int = 0;
+
+    // Backreferences (numbered, named, case-insensitive)
+    bad = bad + check_match("(\\w+)\\s+\\1", "hello hello", true);
+    bad = bad + check_match("(\\w+)\\s+\\1", "hello world", false);
+    bad = bad + check_match("(?i)(\\w+)\\s+\\1", "Hello hElLo", true);
+    bad = bad + check_match("(?<tag>[a-z]+)>[^<]*</\\k<tag>>", "div>hello</div>", true);
+    bad = bad + check_match("(?<tag>[a-z]+)>[^<]*</\\k<tag>>", "div>hello</span>", false);
+    bad = bad + check_match("(?P<w>\\w+)-(?P=w)", "abc-abc", true);
+    bad = bad + check_match("(\\w+)-\\g{1}", "xyz-xyz", true);
+    bad = bad + check_match("(?<w>\\w+)-\\g<w>", "ok-ok", true);
+    bad = bad + check_match("(a)?b\\1", "b", false);
+    bad = bad + check_match("(a?)b\\1", "b", true);
+
+    // Positive and negative lookahead
+    bad = bad + check_find("foo(?=bar)", "foobaz foobar", "foo");
+    bad = bad + check_find_span("foo(?=bar)", "foobaz foobar", 7, 10);
+    bad = bad + check_find_span("foo(?!bar)", "foobar foobaz", 7, 10);
+    bad = bad + check_match("^(?=.*[A-Z])(?=.*[0-9]).{8,}$", "Secret12", true);
+    bad = bad + check_match("^(?=.*[A-Z])(?=.*[0-9]).{8,}$", "secret12", false);
+    bad = bad + check_match("^(?=.*[A-Z])(?=.*[0-9]).{8,}$", "SecretAB", false);
+    bad = bad + check_match("^(?=.*[A-Z])(?=.*[0-9]).{8,}$", "Sec1", false);
+
+    // Captures inside positive lookahead
+    var re_la: libregx::regex::Regex = libregx::compile("(?=(\\d+))\\d{2}") || on(_e) {
+        return suite_report("advanced", 1);
+    };
+    var lac: opt[libregx::regex::Captures] = libregx::captures([bor]re_la, "x1234y");
+    when(lac) {
+        on(c) {
+            bad = bad + expect_eq_str("lookahead whole", libregx::cap_text([bor]c, 0), "12");
+            bad = bad + expect_eq_str("lookahead inner cap", libregx::cap_text([bor]c, 1), "1234");
+        }
+        * { bad = bad + expect_true("lookahead cap matched", false); }
+    };
+
+    // Fixed-length and variable-length lookbehind
+    bad = bad + check_find_span("(?<=foo)bar", "bazbar foobar", 10, 13);
+    bad = bad + check_find_span("(?<!foo)bar", "foobar bazbar", 10, 13);
+    bad = bad + check_find("(?<=\\$)\\d+", "cost 50 or $99", "99");
+    bad = bad + check_find("(?<=a+b)c", "bc aabc", "c");
+    bad = bad + check_find_span("(?<=a+b)c", "bc aabc", 6, 7);
+    bad = bad + check_match("(?<!foo|foobar)baz", "foobarbaz", false);
+    bad = bad + check_match("(?<!foo|foobar)baz", "quxbaz", true);
+    bad = bad + check_find("(?<=café )\\w+", "café latte", "latte");
+
+    // Atomic groups and possessive quantifiers
+    bad = bad + check_match("(?>a+)a", "aaa", false);
+    bad = bad + check_match("(?:a+)a", "aaa", true);
+    bad = bad + check_match("(?>ab|a)b", "ab", false);
+    bad = bad + check_match("(?:ab|a)b", "ab", true);
+    bad = bad + check_match("a++a", "aaa", false);
+    bad = bad + check_match("a++b", "aaab", true);
+    bad = bad + check_match("a*+a", "aaa", false);
+    bad = bad + check_match("a?+a", "a", false);
+    bad = bad + check_match("a?+a", "aa", true);
+    bad = bad + check_match("a{1,3}+a", "aaa", false);
+    bad = bad + check_match("a{1,3}+a", "aaaa", true);
+
+    // Inline flags: (?i), (?m), (?s), (?x), (?U), (?-u)
+    bad = bad + check_match("(?i)hello", "HeLLo", true);
+    bad = bad + check_match("(?i)café", "CAFÉ", true);
+    bad = bad + check_match("(?i)[^a]", "A", false);
+    bad = bad + check_match("(?i)[^a]", "B", true);
+    bad = bad + check_match("(?i:foo)bar", "FOObar", true);
+    bad = bad + check_match("(?i:foo)bar", "FOOBAR", false);
+    bad = bad + check_match("(?i)foo(?-i)bar", "FOObar", true);
+    bad = bad + check_match("(?i)foo(?-i)bar", "FOOBAR", false);
+    bad = bad + check_match("(?x) ^ \\d{4} - # year\n \\d{2} - # month\n \\d{2} $", "2026-12-26", true);
+    bad = bad + check_match("(?x)hello\\ world", "hello world", true);
+    bad = bad + check_match("(?-u)^\\w+$", "café", false);
+    bad = bad + check_match("^\\w+$", "café", true);
+
+    // Unicode scripts and categories
+    bad = bad + check_match("^\\p{Greek}+$", "αλφα", true);
+    bad = bad + check_match("^\\p{Greek}+$", "alpha", false);
+    bad = bad + check_match("^\\p{Han}+$", "中文测试", true);
+    bad = bad + check_match("^\\p{Lu}\\p{Ll}+$", "Éclair", true);
+    bad = bad + check_match("^\\P{ASCII}+$", "日本語", true);
+    bad = bad + check_match("^\\P{ASCII}+$", "abc", false);
+
+    // Unicode class set operations and case-insensitive symmetric diff
+    bad = bad + check_match("^[\\w&&[^0-9]]+$", "café_α", true);
+    bad = bad + check_match("^[\\w&&[^0-9]]+$", "café5", false);
+    bad = bad + check_match("^[\\w--[0-9_]]+$", "café", true);
+    bad = bad + check_match("^[\\w--[0-9_]]+$", "a_b", false);
+    bad = bad + check_match("(?i)^[a-z~~[A-F]]+$", "ghizGHIZ", true);
+    bad = bad + check_match("(?i)^[a-z~~[A-F]]+$", "A", false);
+    bad = bad + check_match("(?i)^[a-z~~[A-F]]+$", "a", false);
+
+    // Nested lookarounds and backreference inside lookbehind
+    bad = bad + check_match("(?=a(?=b))ab", "ab", true);
+    bad = bad + check_match("(?=a(?=b))ac", "ac", false);
+    bad = bad + check_match("([a-z])(?<=\\1)x", "ax", true);
+    bad = bad + check_find_span("(?<=a(?<=ba))c", "bac", 2, 3);
+    bad = bad + check_match("(?<=a(?<=ba))c", "xac", false);
+
+    // Multiline empty line and anchor edge cases
+    bad = bad + check_match("(?m)^$", "a\n", false);
+    bad = bad + check_match("(?m)^$", "a\n\n", true);
+    bad = bad + check_find_span("(?m)^$", "a\n\n", 2, 2);
+    bad = bad + check_find_span("$", "abc", 3, 3);
+    bad = bad + check_find_span("$", "é", 2, 2);
+
+    // Real-world patterns
+    var email: str = "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$";
+    bad = bad + check_match(email, "alice.smith+tag@example.co.uk", true);
+    bad = bad + check_match(email, "bad@@example.com", false);
+
+    var ipv4: str = "^(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$";
+    bad = bad + check_match(ipv4, "192.168.0.255", true);
+    bad = bad + check_match(ipv4, "256.0.0.1", false);
+
+    var semver: str = "^(?P<maj>0|[1-9]\\d*)\\.(?P<min>0|[1-9]\\d*)\\.(?P<pat>0|[1-9]\\d*)(?:-(?P<pre>[0-9A-Za-z.-]+))?$";
+    var re_sv: libregx::regex::Regex = libregx::compile(semver) || on(_e) {
+        return suite_report("advanced", 1);
+    };
+    var svc: opt[libregx::regex::Captures] = libregx::captures([bor]re_sv, "1.23.4-beta.1");
+    when(svc) {
+        on(c) {
+            bad = bad + expect_eq_str("semver maj", libregx::cap_name_text([bor]re_sv, [bor]c, "maj"), "1");
+            bad = bad + expect_eq_str("semver min", libregx::cap_name_text([bor]re_sv, [bor]c, "min"), "23");
+            bad = bad + expect_eq_str("semver pat", libregx::cap_name_text([bor]re_sv, [bor]c, "pat"), "4");
+            bad = bad + expect_eq_str("semver pre", libregx::cap_name_text([bor]re_sv, [bor]c, "pre"), "beta.1");
+        }
+        * { bad = bad + expect_true("semver matched", false); }
+    };
+
+    return suite_report("advanced", bad);
+};

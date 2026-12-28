@@ -1,0 +1,129 @@
+// Shared test assertion helpers for libregx suites.
+
+use std: pkg = {"std"};
+use libregx: loc = {"../src"};
+
+pro expect_true(label: str, ok: bol): int = {
+    if (ok) { return 0; };
+    std::io::echo_str("FAIL " + label);
+    return 1;
+};
+
+pro expect_eq_int(label: str, got: int, want: int): int = {
+    if (got == want) { return 0; };
+    std::io::echo_str(
+        "FAIL " + label + " (got=" + std::fmt::int_to_str(got)
+        + " want=" + std::fmt::int_to_str(want) + ")"
+    );
+    return 1;
+};
+
+pro expect_eq_str(label: str, got: str, want: str): int = {
+    if (got == want) { return 0; };
+    std::io::echo_str("FAIL " + label + " (got=\"" + got + "\" want=\"" + want + "\")");
+    return 1;
+};
+
+pro suite_report(name: str, bad: int): int = {
+    if (bad == 0) {
+        std::io::echo_str("ok   " + name);
+        return 0;
+    };
+    std::io::echo_str("FAIL " + name + " (" + std::fmt::int_to_str(bad) + " failures)");
+    return bad;
+};
+
+pro check_match(pat: str, text: str, want: bol): int = {
+    var re: libregx::regex::Regex = libregx::compile(pat) || on(e) {
+        std::io::echo_str("FAIL compile '" + pat + "': " + libregx::format_error([bor]e));
+        return 1;
+    };
+    var got: bol = libregx::is_match([bor]re, text);
+    if (got == want) { return 0; };
+    std::io::echo_str(
+        "FAIL match '" + pat + "' on '" + text + "' (got="
+        + std::fmt::bol_to_str(got) + " want=" + std::fmt::bol_to_str(want) + ")"
+    );
+    return 1;
+};
+
+pro check_find(pat: str, text: str, want: str): int = {
+    var re: libregx::regex::Regex = libregx::compile(pat) || on(e) {
+        std::io::echo_str("FAIL compile '" + pat + "': " + libregx::format_error([bor]e));
+        return 1;
+    };
+    var found: opt[libregx::regex::Match] = libregx::find([bor]re, text);
+    when(found) {
+        on(m) {
+            if (m.text == want) { return 0; };
+            std::io::echo_str("FAIL find '" + pat + "' on '" + text + "' (got=\"" + m.text + "\" want=\"" + want + "\")");
+            return 1;
+        }
+        * {
+            std::io::echo_str("FAIL find '" + pat + "' on '" + text + "' (got=nil want=\"" + want + "\")");
+            return 1;
+        }
+    };
+};
+
+pro check_find_span(pat: str, text: str, ws: int, we: int): int = {
+    var re: libregx::regex::Regex = libregx::compile(pat) || on(e) {
+        std::io::echo_str("FAIL compile '" + pat + "': " + libregx::format_error([bor]e));
+        return 1;
+    };
+    var found: opt[libregx::regex::Match] = libregx::find([bor]re, text);
+    when(found) {
+        on(m) {
+            if (m.start == ws and m.end == we) { return 0; };
+            std::io::echo_str(
+                "FAIL span '" + pat + "' on '" + text + "' (got="
+                + std::fmt::int_to_str(m.start) + ".." + std::fmt::int_to_str(m.end)
+                + " want=" + std::fmt::int_to_str(ws) + ".." + std::fmt::int_to_str(we) + ")"
+            );
+            return 1;
+        }
+        * {
+            std::io::echo_str("FAIL span '" + pat + "' on '" + text + "' (got=nil)");
+            return 1;
+        }
+    };
+};
+
+pro check_find_all(pat: str, text: str, want_joined: str): int = {
+    var re: libregx::regex::Regex = libregx::compile(pat) || on(e) {
+        std::io::echo_str("FAIL compile '" + pat + "': " + libregx::format_error([bor]e));
+        return 1;
+    };
+    var ms: vec[libregx::regex::Match] = libregx::find_all([bor]re, text);
+    var[mut] parts: vec[str] = {};
+    var[mut] i: int = 0;
+    while (i < .len(ms)) { parts.push(ms[i].text); i = i + 1; };
+    var got: str = std::strn::join(parts, "|");
+    return expect_eq_str("find_all '" + pat + "' on '" + text + "'", got, want_joined);
+};
+
+pro check_replace_all(pat: str, text: str, repl: str, want: str): int = {
+    var re: libregx::regex::Regex = libregx::compile(pat) || on(e) {
+        std::io::echo_str("FAIL compile '" + pat + "': " + libregx::format_error([bor]e));
+        return 1;
+    };
+    var got: str = libregx::replace_all([bor]re, text, repl);
+    return expect_eq_str("replace_all '" + pat + "'", got, want);
+};
+
+pro check_split(pat: str, text: str, want_joined: str): int = {
+    var re: libregx::regex::Regex = libregx::compile(pat) || on(e) {
+        std::io::echo_str("FAIL compile '" + pat + "': " + libregx::format_error([bor]e));
+        return 1;
+    };
+    var parts: vec[str] = libregx::split([bor]re, text);
+    var got: str = std::strn::join(parts, "|");
+    return expect_eq_str("split '" + pat + "'", got, want_joined);
+};
+
+pro check_compile_err(pat: str): int = {
+    var failed: bol = check(libregx::compile(pat));
+    if (failed) { return 0; };
+    std::io::echo_str("FAIL expected compile error for '" + pat + "'");
+    return 1;
+};

@@ -1,0 +1,368 @@
+// Static HIR analysis: anchoredness, length bounds, literal prefix, start-byte mask, engine selection.
+
+typ[exp] ByteSet: rec = {
+    valid: bol,
+    nullable: bol,
+    b0: int,
+    b1: int,
+    b2: int,
+    b3: int,
+};
+
+typ[exp] Info: rec = {
+    anchored_start: bol,
+    min_bytes: int,
+    max_bytes: int,
+    prefix: vec[u8],
+    has_start_set: bol,
+    start_b0: int,
+    start_b1: int,
+    start_b2: int,
+    start_b3: int,
+    needs_backtrack: bol,
+    has_complex_assert: bol,
+};
+
+fun bs_empty(nullable: bol): ByteSet = {
+    return { valid = true, nullable = nullable, b0 = 0, b1 = 0, b2 = 0, b3 = 0 };
+};
+
+fun bs_any(nullable: bol): ByteSet = {
+    return { valid = false, nullable = nullable, b0 = 0, b1 = 0, b2 = 0, b3 = 0 };
+};
+
+pro bs_set_byte(bs[mut, bor]: ByteSet, b: int): non = {
+    if (b < 0 or b > 255) { return; };
+    if (b < 64) { bs.b0 = .bit_or(bs.b0, .shl(1, b)); }
+    else if (b < 128) { bs.b1 = .bit_or(bs.b1, .shl(1, b - 64)); }
+    else if (b < 192) { bs.b2 = .bit_or(bs.b2, .shl(1, b - 128)); }
+    else { bs.b3 = .bit_or(bs.b3, .shl(1, b - 192)); };
+    return;
+};
+
+fun[exp] start_set_has(info[bor]: Info, b: int): bol = {
+    if (not info.has_start_set) { return true; };
+    if (b < 0 or b > 255) { return false; };
+    if (b < 64) { return .bit_and(info.start_b0, .shl(1, b)) != 0; };
+    if (b < 128) { return .bit_and(info.start_b1, .shl(1, b - 64)) != 0; };
+    if (b < 192) { return .bit_and(info.start_b2, .shl(1, b - 128)) != 0; };
+    return .bit_and(info.start_b3, .shl(1, b - 192)) != 0;
+};
+
+fun bs_or(a[bor]: ByteSet, b[bor]: ByteSet, nullable: bol): ByteSet = {
+    if (not a.valid or not b.valid) { return bs_any(nullable); };
+    return {
+        valid = true,
+        nullable = nullable,
+        b0 = .bit_or(a.b0, b.b0),
+        b1 = .bit_or(a.b1, b.b1),
+        b2 = .bit_or(a.b2, b.b2),
+        b3 = .bit_or(a.b3, b.b3),
+    };
+};
+
+fun cp_utf8_len(cp: int): int = {
+    if (cp < 128) { return 1; };
+    if (cp < 2048) { return 2; };
+    if (cp < 65536) { return 3; };
+    return 4;
+};
+
+fun cp_lead_byte(cp: int): int = {
+    if (cp < 128) { return cp; };
+    if (cp < 2048) { return .bit_or(192, .ushr(cp, 6)); };
+    if (cp < 65536) { return .bit_or(224, .ushr(cp, 12)); };
+    return .bit_or(240, .ushr(cp, 18));
+};
+
+fun[exp] node_min_bytes(tree[bor]: ast::Ast, id: int): int = {
+    if (id < 0 or id >= .len(tree.nodes)) { return 0; };
+    var n: ast::Node = tree.nodes[id];
+    when(n.kind) {
+        case(ast::NK_EMPTY) { return 0; }
+        case(ast::NK_ANCHOR) { return 0; }
+        case(ast::NK_LOOK) { return 0; }
+        case(ast::NK_BACKREF) { return 0; }
+        case(ast::NK_ANY) { return 1; }
+        case(ast::NK_CLASS) { return 1; }
+        case(ast::NK_CHAR) {
+            if (n.flag_i and n.val >= 128) { return 1; };
+            return cp_utf8_len(n.val);
+        }
+        case(ast::NK_CAPTURE) { return node_min_bytes(tree, n.child); }
+        case(ast::NK_ATOMIC) { return node_min_bytes(tree, n.child); }
+        case(ast::NK_REPEAT) {
+            if (n.min_rep <= 0) { return 0; };
+            return node_min_bytes(tree, n.child) * n.min_rep;
+        }
+        case(ast::NK_CONCAT) {
+            var[mut] total: int = 0;
+            var[mut] i: int = 0;
+            while (i < .len(n.children)) {
+                total = total + node_min_bytes(tree, n.children[i]);
+                i = i + 1;
+            };
+            return total;
+        }
+        case(ast::NK_ALT) {
+            if (.len(n.children) == 0) { return 0; };
+            var[mut] best: int = node_min_bytes(tree, n.children[0]);
+            var[mut] i: int = 1;
+            while (i < .len(n.children)) {
+                var cur: int = node_min_bytes(tree, n.children[i]);
+                if (cur < best) { best = cur; };
+                i = i + 1;
+            };
+            return best;
+        }
+        * { return 0; }
+    };
+};
+
+fun[exp] node_max_bytes(tree[bor]: ast::Ast, id: int): int = {
+    if (id < 0 or id >= .len(tree.nodes)) { return 0; };
+    var n: ast::Node = tree.nodes[id];
+    when(n.kind) {
+        case(ast::NK_EMPTY) { return 0; }
+        case(ast::NK_ANCHOR) { return 0; }
+        case(ast::NK_LOOK) { return 0; }
+        case(ast::NK_BACKREF) { return -1; }
+        case(ast::NK_ANY) { return 4; }
+        case(ast::NK_CLASS) {
+            if (cclass::can_match_non_ascii([bor]tree.classes[n.val])) { return 4; };
+            return 1;
+        }
+        case(ast::NK_CHAR) {
+            if (n.flag_i and n.val >= 128) { return 4; };
+            if (n.flag_i and (n.val == 107 or n.val == 75 or n.val == 115 or n.val == 83) and n.flag_u) { return 3; };
+            return cp_utf8_len(n.val);
+        }
+        case(ast::NK_CAPTURE) { return node_max_bytes(tree, n.child); }
+        case(ast::NK_ATOMIC) { return node_max_bytes(tree, n.child); }
+        case(ast::NK_REPEAT) {
+            if (n.max_rep < 0) { return -1; };
+            if (n.max_rep == 0) { return 0; };
+            var cm: int = node_max_bytes(tree, n.child);
+            if (cm < 0) { return -1; };
+            return cm * n.max_rep;
+        }
+        case(ast::NK_CONCAT) {
+            var[mut] total: int = 0;
+            var[mut] i: int = 0;
+            while (i < .len(n.children)) {
+                var cm: int = node_max_bytes(tree, n.children[i]);
+                if (cm < 0) { return -1; };
+                total = total + cm;
+                i = i + 1;
+            };
+            return total;
+        }
+        case(ast::NK_ALT) {
+            var[mut] best: int = 0;
+            var[mut] i: int = 0;
+            while (i < .len(n.children)) {
+                var cur: int = node_max_bytes(tree, n.children[i]);
+                if (cur < 0) { return -1; };
+                if (cur > best) { best = cur; };
+                i = i + 1;
+            };
+            return best;
+        }
+        * { return -1; }
+    };
+};
+
+fun is_anchored_start(tree[bor]: ast::Ast, id: int): bol = {
+    if (id < 0 or id >= .len(tree.nodes)) { return false; };
+    var n: ast::Node = tree.nodes[id];
+    when(n.kind) {
+        case(ast::NK_ANCHOR) { return n.val == ast::ANCHOR_START_TEXT; }
+        case(ast::NK_CAPTURE) { return is_anchored_start(tree, n.child); }
+        case(ast::NK_ATOMIC) { return is_anchored_start(tree, n.child); }
+        case(ast::NK_REPEAT) {
+            if (n.min_rep >= 1) { return is_anchored_start(tree, n.child); };
+            return false;
+        }
+        case(ast::NK_CONCAT) {
+            var[mut] i: int = 0;
+            while (i < .len(n.children)) {
+                var cid: int = n.children[i];
+                if (is_anchored_start(tree, cid)) { return true; };
+                var ck: int = tree.nodes[cid].kind;
+                if (ck != ast::NK_EMPTY and ck != ast::NK_ANCHOR and ck != ast::NK_LOOK) {
+                    return false;
+                };
+                i = i + 1;
+            };
+            return false;
+        }
+        case(ast::NK_ALT) {
+            if (.len(n.children) == 0) { return false; };
+            var[mut] i: int = 0;
+            while (i < .len(n.children)) {
+                if (not is_anchored_start(tree, n.children[i])) { return false; };
+                i = i + 1;
+            };
+            return true;
+        }
+        * { return false; }
+    };
+};
+
+fun has_complex_assert_node(tree[bor]: ast::Ast): bol = {
+    var[mut] i: int = 0;
+    while (i < .len(tree.nodes)) {
+        var n: ast::Node = tree.nodes[i];
+        if (n.kind == ast::NK_ANCHOR) {
+            if (n.val != ast::ANCHOR_START_TEXT and n.val != ast::ANCHOR_END_TEXT) {
+                return true;
+            };
+        };
+        i = i + 1;
+    };
+    return false;
+};
+
+// Extract leading exact case-sensitive literal bytes for fast prefiltering.
+pro collect_prefix(tree[bor]: ast::Ast, id: int, out[mut, bor]: vec[u8]): bol = {
+    if (id < 0 or id >= .len(tree.nodes)) { return false; };
+    var n: ast::Node = tree.nodes[id];
+    when(n.kind) {
+        case(ast::NK_EMPTY) { return true; }
+        case(ast::NK_ANCHOR) { return true; }
+        case(ast::NK_CHAR) {
+            if (n.flag_i) { return false; };
+            utf8::push_cp(out, n.val);
+            return true;
+        }
+        case(ast::NK_CAPTURE) { return collect_prefix(tree, n.child, out); }
+        case(ast::NK_ATOMIC) { return collect_prefix(tree, n.child, out); }
+        case(ast::NK_CONCAT) {
+            var[mut] i: int = 0;
+            while (i < .len(n.children)) {
+                if (not collect_prefix(tree, n.children[i], out)) { return false; };
+                i = i + 1;
+            };
+            return true;
+        }
+        case(ast::NK_REPEAT) {
+            if (n.min_rep >= 1 and n.min_rep <= 32) {
+                var[mut] k: int = 0;
+                while (k < n.min_rep) {
+                    if (not collect_prefix(tree, n.child, out)) { return false; };
+                    k = k + 1;
+                };
+                return n.max_rep == n.min_rep;
+            };
+            return false;
+        }
+        * { return false; }
+    };
+};
+
+pro compute_start_bytes(tree[bor]: ast::Ast, id: int): ByteSet = {
+    if (id < 0 or id >= .len(tree.nodes)) { return bs_empty(true); };
+    var n: ast::Node = tree.nodes[id];
+    when(n.kind) {
+        case(ast::NK_EMPTY) { return bs_empty(true); }
+        case(ast::NK_ANCHOR) { return bs_empty(true); }
+        case(ast::NK_LOOK) { return bs_empty(true); }
+        case(ast::NK_BACKREF) { return bs_any(true); }
+        case(ast::NK_ANY) { return bs_any(false); }
+        case(ast::NK_CHAR) {
+            var[mut] bs: ByteSet = bs_empty(false);
+            if (not n.flag_i) {
+                bs_set_byte([mut, bor]bs, cp_lead_byte(n.val));
+                return bs;
+            };
+            if (n.val < 128) {
+                var lo: int = utf8::fold_char(n.val, false);
+                bs_set_byte([mut, bor]bs, lo);
+                if (lo >= 97 and lo <= 122) { bs_set_byte([mut, bor]bs, lo - 32); };
+                if (n.flag_u and (lo == 107 or lo == 115)) {
+                    bs_set_byte([mut, bor]bs, cp_lead_byte(8490));
+                    bs_set_byte([mut, bor]bs, cp_lead_byte(383));
+                };
+                return bs;
+            };
+            return bs_any(false);
+        }
+        case(ast::NK_CLASS) {
+            var cc: cclass::CharClass = tree.classes[n.val];
+            var[mut] bs: ByteSet = {
+                valid = true,
+                nullable = false,
+                b0 = cc.ascii_lo,
+                b1 = cc.ascii_hi,
+                b2 = 0,
+                b3 = 0,
+            };
+            if (cclass::can_match_non_ascii([bor]cc)) {
+                var[mut] lb: int = 194;
+                while (lb <= 244) {
+                    bs_set_byte([mut, bor]bs, lb);
+                    lb = lb + 1;
+                };
+            };
+            return bs;
+        }
+        case(ast::NK_CAPTURE) { return compute_start_bytes(tree, n.child); }
+        case(ast::NK_ATOMIC) { return compute_start_bytes(tree, n.child); }
+        case(ast::NK_REPEAT) {
+            var inner: ByteSet = compute_start_bytes(tree, n.child);
+            if (n.min_rep >= 1) { return inner; };
+            return {
+                valid = inner.valid,
+                nullable = true,
+                b0 = inner.b0,
+                b1 = inner.b1,
+                b2 = inner.b2,
+                b3 = inner.b3,
+            };
+        }
+        case(ast::NK_CONCAT) {
+            var[mut] acc: ByteSet = bs_empty(true);
+            var[mut] i: int = 0;
+            while (i < .len(n.children)) {
+                var part: ByteSet = compute_start_bytes(tree, n.children[i]);
+                acc = bs_or([bor]acc, [bor]part, acc.nullable and part.nullable);
+                if (not part.nullable) { return acc; };
+                i = i + 1;
+            };
+            return acc;
+        }
+        case(ast::NK_ALT) {
+            if (.len(n.children) == 0) { return bs_empty(true); };
+            var[mut] acc: ByteSet = compute_start_bytes(tree, n.children[0]);
+            var[mut] i: int = 1;
+            while (i < .len(n.children)) {
+                var part: ByteSet = compute_start_bytes(tree, n.children[i]);
+                acc = bs_or([bor]acc, [bor]part, acc.nullable or part.nullable);
+                i = i + 1;
+            };
+            return acc;
+        }
+        * { return bs_any(true); }
+    };
+};
+
+pro[exp] analyze(tree[bor]: ast::Ast): Info = {
+    var[mut] prefix: vec[u8] = {};
+    var _done: bol = collect_prefix(tree, tree.root, [mut, bor]prefix);
+    var sb: ByteSet = compute_start_bytes(tree, tree.root);
+    var has_set: bol = sb.valid and not sb.nullable;
+    var needs_bt: bol = tree.has_backref or tree.has_lookaround or tree.has_atomic or tree.has_possessive;
+    return {
+        anchored_start = is_anchored_start(tree, tree.root),
+        min_bytes = node_min_bytes(tree, tree.root),
+        max_bytes = node_max_bytes(tree, tree.root),
+        prefix = [mov]prefix,
+        has_start_set = has_set,
+        start_b0 = sb.b0,
+        start_b1 = sb.b1,
+        start_b2 = sb.b2,
+        start_b3 = sb.b3,
+        needs_backtrack = needs_bt,
+        has_complex_assert = has_complex_assert_node(tree),
+    };
+};

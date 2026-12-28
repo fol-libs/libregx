@@ -1,0 +1,159 @@
+// Top-level libregx library facade.
+
+con[exp] VERSION: str = "0.1.0";
+
+fun[exp] default_options(): regex::Options = {
+    return regex::default_options();
+};
+
+fun[exp] format_error(err[bor]: ast::Error): str = {
+    return ast::format_error(err);
+};
+
+pro[exp] compile(pattern: str): regex::Regex / ast::Error = {
+    return regex::compile(pattern) || report;
+};
+
+pro[exp] compile_with(pattern: str, opts: regex::Options): regex::Regex / ast::Error = {
+    return regex::compile_with(pattern, opts) || report;
+};
+
+pro[exp] is_match(re[bor]: regex::Regex, text: str): bol = {
+    return regex::is_match(re, text);
+};
+
+pro[exp] is_match_at(re[bor]: regex::Regex, text: str, start: int): bol = {
+    return regex::is_match_at(re, text, start);
+};
+
+pro[exp] is_full_match(re[bor]: regex::Regex, text: str): bol = {
+    return regex::is_full_match(re, text);
+};
+
+pro[exp] find(re[bor]: regex::Regex, text: str): opt[regex::Match] = {
+    return regex::find(re, text);
+};
+
+pro[exp] find_at(re[bor]: regex::Regex, text: str, start: int): opt[regex::Match] = {
+    return regex::find_at(re, text, start);
+};
+
+pro[exp] find_all(re[bor]: regex::Regex, text: str): vec[regex::Match] = {
+    return regex::find_all(re, text);
+};
+
+pro[exp] captures(re[bor]: regex::Regex, text: str): opt[regex::Captures] = {
+    return regex::captures(re, text);
+};
+
+pro[exp] captures_at(re[bor]: regex::Regex, text: str, start: int): opt[regex::Captures] = {
+    return regex::captures_at(re, text, start);
+};
+
+pro[exp] captures_all(re[bor]: regex::Regex, text: str): vec[regex::Captures] = {
+    return regex::captures_all(re, text);
+};
+
+fun[exp] cap_len(caps[bor]: regex::Captures): int = {
+    return regex::cap_len(caps);
+};
+
+fun[exp] cap_get(caps[bor]: regex::Captures, index: int): opt[regex::Match] = {
+    return regex::cap_get(caps, index);
+};
+
+fun[exp] cap_name(re[bor]: regex::Regex, caps[bor]: regex::Captures, name: str): opt[regex::Match] = {
+    return regex::cap_name(re, caps, name);
+};
+
+fun[exp] cap_text(caps[bor]: regex::Captures, index: int): str = {
+    return regex::cap_text(caps, index);
+};
+
+fun[exp] cap_name_text(re[bor]: regex::Regex, caps[bor]: regex::Captures, name: str): str = {
+    return regex::cap_name_text(re, caps, name);
+};
+
+pro[exp] replace(re[bor]: regex::Regex, text: str, repl: str): str = {
+    return regex::replace(re, text, repl);
+};
+
+pro[exp] replace_all(re[bor]: regex::Regex, text: str, repl: str): str = {
+    return regex::replace_all(re, text, repl);
+};
+
+pro[exp] replace_n(re[bor]: regex::Regex, text: str, repl: str, limit: int): str = {
+    return regex::replace_n(re, text, repl, limit);
+};
+
+pro[exp] replace_with(re[bor]: regex::Regex, text: str, f: {fun (caps: regex::Captures): str}): str = {
+    return regex::replace_with(re, text, f);
+};
+
+pro[exp] replace_all_with(re[bor]: regex::Regex, text: str, f: {fun (caps: regex::Captures): str}): str = {
+    return regex::replace_all_with(re, text, f);
+};
+
+pro[exp] split(re[bor]: regex::Regex, text: str): vec[str] = {
+    return regex::split(re, text);
+};
+
+pro[exp] split_n(re[bor]: regex::Regex, text: str, limit: int): vec[str] = {
+    return regex::split_n(re, text, limit);
+};
+
+fun[exp] escape(literal: str): str = {
+    return regex::escape(literal);
+};
+
+pro[exp] compile_set(patterns[bor]: vec[str]): regex::RegexSet / ast::Error = {
+    return regex::compile_set(patterns) || report;
+};
+
+pro[exp] set_is_match(set[bor]: regex::RegexSet, text: str): bol = {
+    return regex::set_is_match(set, text);
+};
+
+pro[exp] set_matches(set[bor]: regex::RegexSet, text: str): vec[int] = {
+    return regex::set_matches(set, text);
+};
+
+pro[exp] test(pattern: str, text: str): bol / ast::Error = {
+    return regex::test(pattern, text) || report;
+};
+
+pro[exp] match_first(pattern: str, text: str): opt[regex::Match] / ast::Error = {
+    return regex::match_first(pattern, text) || report;
+};
+
+pro[exp] sub(pattern: str, text: str, repl: str): str / ast::Error = {
+    return regex::sub(pattern, text, repl) || report;
+};
+
+pro[exp] sub_all(pattern: str, text: str, repl: str): str / ast::Error = {
+    return regex::sub_all(pattern, text, repl) || report;
+};
+
+fun[exp] pattern_of(re[bor]: regex::Regex): str = {
+    return regex::pattern_of(re);
+};
+
+fun[exp] capture_count(re[bor]: regex::Regex): int = {
+    return regex::capture_count(re);
+};
+
+fun[exp] capture_names(re[bor]: regex::Regex): vec[str] = {
+    return regex::capture_names(re);
+};
+
+fun[exp] engine_name(re[bor]: regex::Regex): str = {
+    return regex::engine_name(re);
+};
+
+pro[exp] dump_ast(pattern: str): str / ast::Error = {
+    return regex::dump_ast(pattern) || report;
+};
+
+pro[exp] dump_bytecode(re[bor]: regex::Regex): str = {
+    return regex::dump_bytecode(re);
+};

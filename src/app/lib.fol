@@ -1,0 +1,391 @@
+// Command line interface: match, replace, split, test, and explain.
+
+use std: pkg = {"std"};
+
+con[exp] VERSION: str = "0.1.0";
+
+con EXIT_OK: int = 0;
+con EXIT_NOMATCH: int = 1;
+con EXIT_ERROR: int = 2;
+
+fun[exp] version_text(): str = {
+    return "libregx " + VERSION;
+};
+
+fun[exp] help_text(): str = {
+    return "usage: libregx match [OPTIONS] PATTERN [FILE...]\n"
+    + "       libregx replace [OPTIONS] PATTERN REPL [FILE]\n"
+    + "       libregx split [OPTIONS] PATTERN [FILE]\n"
+    + "       libregx test [OPTIONS] PATTERN TEXT\n"
+    + "       libregx explain [OPTIONS] PATTERN\n\n"
+    + "Pure-FOL regular expression engine and CLI.\n\n"
+    + "options:\n"
+    + "  -i, --ignore-case   case-insensitive matching\n"
+    + "  -m, --multiline     ^ and $ match line boundaries\n"
+    + "  -s, --dotall        . matches newlines\n"
+    + "  -x, --extended      ignore whitespace and # comments\n"
+    + "  -v, --invert        select non-matching lines (match)\n"
+    + "  -n, --line-number   prefix output with 1-based line numbers (match)\n"
+    + "  -c, --count         print only count of matching lines (match)\n"
+    + "  -o, --only-matching print only matched substrings (match)\n"
+    + "  -q, --quiet         suppress output, exit 0 on match (match)\n"
+    + "  --first             replace only the first match (replace)\n"
+    + "  --limit N           maximum number of split pieces (split)\n"
+    + "  -h, --help          print this help\n"
+    + "  -V, --version       print the version";
+};
+
+pro usage_err(msg: str): int = {
+    std::io::write_err("libregx: " + msg + "\n");
+    return EXIT_ERROR;
+};
+
+pro read_input(path: str): str / str = {
+    if (path == "-") {
+        return .read_all();
+    };
+    if (.is_dir(path)) { report path + ": is a directory"; };
+    if (not .file_exists(path)) { report path + ": no such file"; };
+    var bytes: vec[u8] = .read_bytes(path);
+    if (not .bytes_valid_utf8(bytes)) { report path + ": is not valid UTF-8"; };
+    return .str_from_bytes(bytes);
+};
+
+pro apply_common_flag(arg: str, opts[mut, bor]: regex::Options): bol = {
+    if (arg == "-i" or arg == "--ignore-case") { opts.case_insensitive = true; return true; };
+    if (arg == "-m" or arg == "--multiline") { opts.multi_line = true; return true; };
+    if (arg == "-s" or arg == "--dotall") { opts.dot_all = true; return true; };
+    if (arg == "-x" or arg == "--extended") { opts.extended = true; return true; };
+    return false;
+};
+
+pro match_lines(
+    re[bor]: regex::Regex,
+    label: str,
+    show_label: bol,
+    text: str,
+    invert: bol,
+    line_nums: bol,
+    only_match: bol,
+    count_only: bol,
+    quiet: bol,
+): int = {
+    if (.len(text) == 0) {
+        if (count_only and not quiet) {
+            if (show_label) { std::io::write(label + ":0\n"); }
+            else { std::io::write("0\n"); };
+        };
+        return 0;
+    };
+    var lines: vec[str] = std::strn::lines(text);
+    var[mut] total: int = .len(lines);
+    if (total > 0 and .len(lines[total - 1]) == 0 and std::strn::ends_with(text, "\n")) {
+        total = total - 1;
+    };
+    var[mut] hits: int = 0;
+    var[mut] i: int = 0;
+    while (i < total) {
+        var line: str = lines[i];
+        var matched: bol = regex::is_match(re, line);
+        var keep: bol = matched != invert;
+        if (keep) {
+            hits = hits + 1;
+            if (quiet) { return 1; };
+            if (not count_only) {
+                var[mut] prefix: str = "";
+                if (show_label) { prefix = label + ":"; };
+                if (line_nums) { prefix = prefix + std::fmt::int_to_str(i + 1) + ":"; };
+                if (only_match and not invert) {
+                    var ms: vec[regex::Match] = regex::find_all(re, line);
+                    var[mut] mi: int = 0;
+                    while (mi < .len(ms)) {
+                        std::io::write(prefix + ms[mi].text + "\n");
+                        mi = mi + 1;
+                    };
+                } else {
+                    std::io::write(prefix + line + "\n");
+                };
+            };
+        };
+        i = i + 1;
+    };
+    if (count_only and not quiet) {
+        if (show_label) { std::io::write(label + ":" + std::fmt::int_to_str(hits) + "\n"); }
+        else { std::io::write(std::fmt::int_to_str(hits) + "\n"); };
+    };
+    return hits;
+};
+
+pro run_match(args[bor]: vec[str]): int = {
+    var[mut] opts: regex::Options = regex::default_options();
+    var[mut] invert: bol = false;
+    var[mut] line_nums: bol = false;
+    var[mut] count_only: bol = false;
+    var[mut] only_match: bol = false;
+    var[mut] quiet: bol = false;
+    var[mut] pos_args: vec[str] = {};
+    var[mut] i: int = 1;
+    while (i < .len(args)) {
+        var a: str = args[i];
+        if (a == "--") {
+            i = i + 1;
+            while (i < .len(args)) { pos_args.push(args[i]); i = i + 1; };
+            break;
+        } else if (apply_common_flag(a, [mut, bor]opts)) {
+        } else if (a == "-v" or a == "--invert") { invert = true; }
+        else if (a == "-n" or a == "--line-number") { line_nums = true; }
+        else if (a == "-c" or a == "--count") { count_only = true; }
+        else if (a == "-o" or a == "--only-matching") { only_match = true; }
+        else if (a == "-q" or a == "--quiet") { quiet = true; }
+        else if (.len(a) > 1 and std::strn::starts_with(a, "-")) {
+            return usage_err("unknown option '" + a + "'");
+        } else {
+            pos_args.push(a);
+        };
+        i = i + 1;
+    };
+    if (.len(pos_args) == 0) { return usage_err("match requires a PATTERN"); };
+    var re: regex::Regex = regex::compile_with(pos_args[0], opts) || on(e) {
+        return usage_err(ast::format_error([bor]e));
+    };
+    var[mut] files: vec[str] = {};
+    var[mut] fi: int = 1;
+    while (fi < .len(pos_args)) { files.push(pos_args[fi]); fi = fi + 1; };
+    if (.len(files) == 0) { files.push("-"); };
+    var show_label: bol = .len(files) > 1;
+    var[mut] total_hits: int = 0;
+    fi = 0;
+    while (fi < .len(files)) {
+        var text: str = read_input(files[fi]) || on(e) { return usage_err(e); };
+        var hits: int = match_lines([bor]re, files[fi], show_label, text, invert, line_nums, only_match, count_only, quiet);
+        total_hits = total_hits + hits;
+        if (quiet and total_hits > 0) { return EXIT_OK; };
+        fi = fi + 1;
+    };
+    if (total_hits > 0) { return EXIT_OK; };
+    return EXIT_NOMATCH;
+};
+
+pro run_replace(args[bor]: vec[str]): int = {
+    var[mut] opts: regex::Options = regex::default_options();
+    var[mut] first_only: bol = false;
+    var[mut] pos_args: vec[str] = {};
+    var[mut] i: int = 1;
+    while (i < .len(args)) {
+        var a: str = args[i];
+        if (a == "--") {
+            i = i + 1;
+            while (i < .len(args)) { pos_args.push(args[i]); i = i + 1; };
+            break;
+        } else if (.len(pos_args) == 0 and apply_common_flag(a, [mut, bor]opts)) {
+        } else if (.len(pos_args) == 0 and a == "--first") { first_only = true; }
+        else if (.len(pos_args) == 0 and .len(a) > 1 and std::strn::starts_with(a, "-")) {
+            return usage_err("unknown option '" + a + "'");
+        } else {
+            pos_args.push(a);
+        };
+        i = i + 1;
+    };
+    if (.len(pos_args) < 2) { return usage_err("replace requires PATTERN and REPL"); };
+    var re: regex::Regex = regex::compile_with(pos_args[0], opts) || on(e) {
+        return usage_err(ast::format_error([bor]e));
+    };
+    var[mut] path: str = "-";
+    if (.len(pos_args) >= 3) { path = pos_args[2]; };
+    var text: str = read_input(path) || on(e) { return usage_err(e); };
+    if (first_only) {
+        std::io::write(regex::replace([bor]re, text, pos_args[1]));
+    } else {
+        std::io::write(regex::replace_all([bor]re, text, pos_args[1]));
+    };
+    return EXIT_OK;
+};
+
+pro run_split(args[bor]: vec[str]): int = {
+    var[mut] opts: regex::Options = regex::default_options();
+    var[mut] limit: int = 0;
+    var[mut] pos_args: vec[str] = {};
+    var[mut] i: int = 1;
+    while (i < .len(args)) {
+        var a: str = args[i];
+        if (a == "--") {
+            i = i + 1;
+            while (i < .len(args)) { pos_args.push(args[i]); i = i + 1; };
+            break;
+        } else if (.len(pos_args) == 0 and apply_common_flag(a, [mut, bor]opts)) {
+        } else if (.len(pos_args) == 0 and a == "--limit") {
+            i = i + 1;
+            if (i >= .len(args)) { return usage_err("--limit requires a number"); };
+            limit = std::strn::to_int(args[i], -1);
+            if (limit < 0) { return usage_err("--limit must be non-negative"); };
+        } else if (.len(pos_args) == 0 and .len(a) > 1 and std::strn::starts_with(a, "-")) {
+            return usage_err("unknown option '" + a + "'");
+        } else {
+            pos_args.push(a);
+        };
+        i = i + 1;
+    };
+    if (.len(pos_args) == 0) { return usage_err("split requires PATTERN"); };
+    var re: regex::Regex = regex::compile_with(pos_args[0], opts) || on(e) {
+        return usage_err(ast::format_error([bor]e));
+    };
+    var[mut] path: str = "-";
+    if (.len(pos_args) >= 2) { path = pos_args[1]; };
+    var text: str = read_input(path) || on(e) { return usage_err(e); };
+    var parts: vec[str] = regex::split_n([bor]re, text, limit);
+    var[mut] pi: int = 0;
+    while (pi < .len(parts)) {
+        std::io::write(parts[pi] + "\n");
+        pi = pi + 1;
+    };
+    return EXIT_OK;
+};
+
+fun escape_display(s: str): str = {
+    var raw: vec[u8] = .str_bytes(s);
+    var[mut] out: vec[u8] = {};
+    var[mut] i: int = 0;
+    while (i < .len(raw)) {
+        var b: int = .widen(raw[i]);
+        if (b == 10) { out.push(92); out.push(110); }
+        else if (b == 13) { out.push(92); out.push(114); }
+        else if (b == 9) { out.push(92); out.push(116); }
+        else if (b == 92) { out.push(92); out.push(92); }
+        else if (b == 34) { out.push(92); out.push(34); }
+        else { out.push(raw[i]); };
+        i = i + 1;
+    };
+    return .str_from_bytes(out);
+};
+
+pro run_test(args[bor]: vec[str]): int = {
+    var[mut] opts: regex::Options = regex::default_options();
+    var[mut] pos_args: vec[str] = {};
+    var[mut] i: int = 1;
+    while (i < .len(args)) {
+        var a: str = args[i];
+        if (a == "--") {
+            i = i + 1;
+            while (i < .len(args)) { pos_args.push(args[i]); i = i + 1; };
+            break;
+        } else if (.len(pos_args) == 0 and apply_common_flag(a, [mut, bor]opts)) {
+        } else if (.len(pos_args) == 0 and .len(a) > 1 and std::strn::starts_with(a, "-")) {
+            return usage_err("unknown option '" + a + "'");
+        } else {
+            pos_args.push(a);
+        };
+        i = i + 1;
+    };
+    if (.len(pos_args) < 2) { return usage_err("test requires PATTERN and TEXT"); };
+    var re: regex::Regex = regex::compile_with(pos_args[0], opts) || on(e) {
+        return usage_err(ast::format_error([bor]e));
+    };
+    var found_list: vec[regex::Captures] = regex::captures_all([bor]re, pos_args[1]);
+    if (.len(found_list) == 0) {
+        std::io::echo_str("no match");
+        return EXIT_NOMATCH;
+    };
+    var names: vec[str] = regex::capture_names([bor]re);
+    var[mut] mi: int = 0;
+    while (mi < .len(found_list)) {
+        var cap: regex::Captures = found_list[mi];
+        var m0: opt[regex::Match] = regex::cap_get([bor]cap, 0);
+        when(m0) {
+            on(m) {
+                std::io::echo_str(
+                    "match " + std::fmt::int_to_str(mi)
+                    + " [" + std::fmt::int_to_str(m.start) + ".." + std::fmt::int_to_str(m.end)
+                    + "]: \"" + escape_display(m.text) + "\""
+                );
+            }
+            * { }
+        };
+        var gcount: int = regex::cap_len([bor]cap);
+        var[mut] g: int = 1;
+        while (g < gcount) {
+            var gm: opt[regex::Match] = regex::cap_get([bor]cap, g);
+            var[mut] tag: str = "  group " + std::fmt::int_to_str(g);
+            if (g < .len(names) and .len(names[g]) > 0) {
+                tag = tag + " (" + names[g] + ")";
+            };
+            when(gm) {
+                on(m) {
+                    std::io::echo_str(
+                        tag + " [" + std::fmt::int_to_str(m.start) + ".." + std::fmt::int_to_str(m.end)
+                        + "]: \"" + escape_display(m.text) + "\""
+                    );
+                }
+                * { std::io::echo_str(tag + ": <unmatched>"); }
+            };
+            g = g + 1;
+        };
+        mi = mi + 1;
+    };
+    return EXIT_OK;
+};
+
+pro run_explain(args[bor]: vec[str]): int = {
+    var[mut] opts: regex::Options = regex::default_options();
+    var[mut] pos_args: vec[str] = {};
+    var[mut] i: int = 1;
+    while (i < .len(args)) {
+        var a: str = args[i];
+        if (a == "--") {
+            i = i + 1;
+            while (i < .len(args)) { pos_args.push(args[i]); i = i + 1; };
+            break;
+        } else if (.len(pos_args) == 0 and apply_common_flag(a, [mut, bor]opts)) {
+        } else if (.len(pos_args) == 0 and .len(a) > 1 and std::strn::starts_with(a, "-")) {
+            return usage_err("unknown option '" + a + "'");
+        } else {
+            pos_args.push(a);
+        };
+        i = i + 1;
+    };
+    if (.len(pos_args) == 0) { return usage_err("explain requires PATTERN"); };
+    var pat: str = pos_args[0];
+    var flags: ast::Flags = {
+        case_insensitive = opts.case_insensitive,
+        multi_line = opts.multi_line,
+        dot_all = opts.dot_all,
+        extended = opts.extended,
+        swap_greed = opts.swap_greed,
+        unicode = opts.unicode,
+    };
+    var tree: ast::Ast = parse::parse_with(pat, flags) || on(e) {
+        return usage_err(ast::format_error([bor]e));
+    };
+    var re: regex::Regex = regex::compile_with(pat, opts) || on(e) {
+        return usage_err(ast::format_error([bor]e));
+    };
+    std::io::echo_str("pattern:  " + pat);
+    std::io::echo_str("engine:   " + regex::engine_name([bor]re));
+    std::io::echo_str("captures: " + std::fmt::int_to_str(regex::capture_count([bor]re)));
+    std::io::echo_str("min_len:  " + std::fmt::int_to_str(re.prog.info.min_bytes));
+    std::io::echo_str("anchored: " + std::fmt::bol_to_str(re.prog.info.anchored_start));
+    std::io::write("\nAST:\n" + ast::dump([bor]tree));
+    std::io::write("\nBytecode:\n" + regex::dump_bytecode([bor]re));
+    return EXIT_OK;
+};
+
+pro[exp] run_cli(args[bor]: vec[str]): int = {
+    if (.len(args) == 0) {
+        std::io::echo_str(help_text());
+        return EXIT_OK;
+    };
+    var cmd: str = args[0];
+    if (cmd == "--help" or cmd == "-h" or cmd == "help") {
+        std::io::echo_str(help_text());
+        return EXIT_OK;
+    };
+    if (cmd == "--version" or cmd == "-V") {
+        std::io::echo_str(version_text());
+        return EXIT_OK;
+    };
+    if (cmd == "match") { return run_match(args); };
+    if (cmd == "replace") { return run_replace(args); };
+    if (cmd == "split") { return run_split(args); };
+    if (cmd == "test") { return run_test(args); };
+    if (cmd == "explain") { return run_explain(args); };
+    return usage_err("unknown command '" + cmd + "'");
+};

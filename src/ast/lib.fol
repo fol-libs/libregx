@@ -1,0 +1,226 @@
+// Arena-allocated regular expression AST, flags, and diagnostic errors.
+
+use std: pkg = {"std"};
+
+con[exp] NK_EMPTY: int = 0;
+con[exp] NK_CHAR: int = 1;
+con[exp] NK_ANY: int = 2;
+con[exp] NK_CLASS: int = 3;
+con[exp] NK_ANCHOR: int = 4;
+con[exp] NK_CONCAT: int = 5;
+con[exp] NK_ALT: int = 6;
+con[exp] NK_REPEAT: int = 7;
+con[exp] NK_CAPTURE: int = 8;
+con[exp] NK_ATOMIC: int = 9;
+con[exp] NK_LOOK: int = 10;
+con[exp] NK_BACKREF: int = 11;
+
+con[exp] ANCHOR_START_TEXT: int = 0;
+con[exp] ANCHOR_END_TEXT: int = 1;
+con[exp] ANCHOR_END_TEXT_NL: int = 2;
+con[exp] ANCHOR_START_LINE: int = 3;
+con[exp] ANCHOR_END_LINE: int = 4;
+con[exp] ANCHOR_WORD: int = 5;
+con[exp] ANCHOR_NON_WORD: int = 6;
+con[exp] ANCHOR_ASCII_WORD: int = 7;
+con[exp] ANCHOR_ASCII_NON_WORD: int = 8;
+
+con[exp] REP_GREEDY: int = 0;
+con[exp] REP_LAZY: int = 1;
+con[exp] REP_POSSESSIVE: int = 2;
+
+con[exp] LOOK_POS_AHEAD: int = 0;
+con[exp] LOOK_NEG_AHEAD: int = 1;
+con[exp] LOOK_POS_BEHIND: int = 2;
+con[exp] LOOK_NEG_BEHIND: int = 3;
+
+typ[exp] Error: rec = {
+    message: str,
+    offset: int,
+    pattern: str,
+};
+
+typ[exp] Flags: rec = {
+    case_insensitive: bol,
+    multi_line: bol,
+    dot_all: bol,
+    extended: bol,
+    swap_greed: bol,
+    unicode: bol,
+};
+
+typ[exp] Node: rec = {
+    kind: int,
+    val: int,
+    child: int,
+    children: vec[int],
+    min_rep: int,
+    max_rep: int,
+    mode: int,
+    name: str,
+    flag_i: bol,
+    flag_u: bol,
+};
+
+typ[exp] Ast: rec = {
+    pattern: str,
+    root: int,
+    nodes: vec[Node],
+    classes: vec[cclass::CharClass],
+    capture_count: int,
+    named_groups: map[str, int],
+    group_names: vec[str],
+    has_backref: bol,
+    has_lookaround: bol,
+    has_atomic: bol,
+    has_possessive: bol,
+};
+
+fun[exp] default_flags(): Flags = {
+    return {
+        case_insensitive = false,
+        multi_line = false,
+        dot_all = false,
+        extended = false,
+        swap_greed = false,
+        unicode = true,
+    };
+};
+
+fun[exp] make_error(msg: str, offset: int, pattern: str): Error = {
+    return { message = msg, offset = offset, pattern = pattern };
+};
+
+fun[exp] format_error(err[bor]: Error): str = {
+    return "regex error at offset " + std::fmt::int_to_str(err.offset) + ": " + err.message;
+};
+
+fun[exp] new_ast(pattern: str): Ast = {
+    return {
+        pattern = pattern,
+        root = -1,
+        nodes = {},
+        classes = {},
+        capture_count = 0,
+        named_groups = {},
+        group_names = { "" },
+        has_backref = false,
+        has_lookaround = false,
+        has_atomic = false,
+        has_possessive = false,
+    };
+};
+
+fun blank_node(kind: int): Node = {
+    return {
+        kind = kind,
+        val = 0,
+        child = -1,
+        children = {},
+        min_rep = 0,
+        max_rep = 0,
+        mode = 0,
+        name = "",
+        flag_i = false,
+        flag_u = true,
+    };
+};
+
+pro[exp] add_node(a[mut, bor]: Ast, node: Node): int = {
+    var id: int = .len(a.nodes);
+    a.nodes.push([mov]node);
+    return id;
+};
+
+pro[exp] node_empty(a[mut, bor]: Ast): int = {
+    return add_node(a, blank_node(NK_EMPTY));
+};
+
+pro[exp] node_char(a[mut, bor]: Ast, cp: int, ci: bol, unicode: bol): int = {
+    var[mut] n: Node = blank_node(NK_CHAR);
+    n.val = cp;
+    n.flag_i = ci;
+    n.flag_u = unicode;
+    return add_node(a, [mov]n);
+};
+
+pro[exp] node_any(a[mut, bor]: Ast, dot_all: bol): int = {
+    var[mut] n: Node = blank_node(NK_ANY);
+    if (dot_all) { n.val = 1; };
+    return add_node(a, [mov]n);
+};
+
+pro[exp] node_class(a[mut, bor]: Ast, cc: cclass::CharClass): int = {
+    var cid: int = .len(a.classes);
+    a.classes.push([mov]cc);
+    var[mut] n: Node = blank_node(NK_CLASS);
+    n.val = cid;
+    return add_node(a, [mov]n);
+};
+
+pro[exp] node_anchor(a[mut, bor]: Ast, kind: int): int = {
+    var[mut] n: Node = blank_node(NK_ANCHOR);
+    n.val = kind;
+    return add_node(a, [mov]n);
+};
+
+pro[exp] node_concat(a[mut, bor]: Ast, items: vec[int]): int = {
+    var count: int = .len(items);
+    if (count == 0) { return node_empty(a); };
+    if (count == 1) { return items[0]; };
+    var[mut] n: Node = blank_node(NK_CONCAT);
+    n.children = [mov]items;
+    return add_node(a, [mov]n);
+};
+
+pro[exp] node_alt(a[mut, bor]: Ast, branches: vec[int]): int = {
+    var count: int = .len(branches);
+    if (count == 0) { return node_empty(a); };
+    if (count == 1) { return branches[0]; };
+    var[mut] n: Node = blank_node(NK_ALT);
+    n.children = [mov]branches;
+    return add_node(a, [mov]n);
+};
+
+pro[exp] node_repeat(a[mut, bor]: Ast, child: int, min_rep: int, max_rep: int, mode: int): int = {
+    if (mode == REP_POSSESSIVE) { a.has_possessive = true; };
+    var[mut] n: Node = blank_node(NK_REPEAT);
+    n.child = child;
+    n.min_rep = min_rep;
+    n.max_rep = max_rep;
+    n.mode = mode;
+    return add_node(a, [mov]n);
+};
+
+pro[exp] node_capture(a[mut, bor]: Ast, child: int, group_idx: int, name: str): int = {
+    var[mut] n: Node = blank_node(NK_CAPTURE);
+    n.child = child;
+    n.val = group_idx;
+    n.name = name;
+    return add_node(a, [mov]n);
+};
+
+pro[exp] node_atomic(a[mut, bor]: Ast, child: int): int = {
+    a.has_atomic = true;
+    var[mut] n: Node = blank_node(NK_ATOMIC);
+    n.child = child;
+    return add_node(a, [mov]n);
+};
+
+pro[exp] node_look(a[mut, bor]: Ast, child: int, look_kind: int): int = {
+    a.has_lookaround = true;
+    var[mut] n: Node = blank_node(NK_LOOK);
+    n.child = child;
+    n.val = look_kind;
+    return add_node(a, [mov]n);
+};
+
+pro[exp] node_backref(a[mut, bor]: Ast, group_idx: int, name: str, ci: bol, unicode: bol): int = {
+    a.has_backref = true;
+    var[mut] n: Node = blank_node(NK_BACKREF);
+    n.val = group_idx;
+    n.name = name;
+    n.flag_i = ci;
+    n.flag_u = unicode;
+    return add_node(a, [mov]n);
+};

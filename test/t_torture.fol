@@ -1,0 +1,178 @@
+// Torture tests: subtle captures, lookarounds, backrefs, Unicode folding, scale, and CLI flags.
+
+pro suite_torture(): int = {
+    var[mut] bad: int = 0;
+
+    // Empty-capture greedy vs lazy repetition
+    var r_empty_g: libregx::regex::Regex = libregx::compile("()*") || on(_e) { return suite_report("torture", 1); };
+    var cg_opt: opt[libregx::regex::Captures] = libregx::captures([bor]r_empty_g, "ab");
+    when(cg_opt) {
+        on(c) {
+            var g1: opt[libregx::regex::Match] = libregx::cap_get([bor]c, 1);
+            var[mut] got_g1: bol = false;
+            when(g1) { on(m) { got_g1 = m.start == 0 and m.end == 0; } * {} };
+            bad = bad + expect_true("()* greedy captures group 1 at 0..0", got_g1);
+        }
+        * { bad = bad + expect_true("()* matched", false); }
+    };
+
+    var r_empty_l: libregx::regex::Regex = libregx::compile("()*?") || on(_e) { return suite_report("torture", 1); };
+    var cl_opt: opt[libregx::regex::Captures] = libregx::captures([bor]r_empty_l, "ab");
+    when(cl_opt) {
+        on(c) {
+            var g1: opt[libregx::regex::Match] = libregx::cap_get([bor]c, 1);
+            var[mut] is_nil: bol = false;
+            when(g1) { on(_m) {} * { is_nil = true; } };
+            bad = bad + expect_true("()*? lazy leaves group 1 unmatched", is_nil);
+        }
+        * { bad = bad + expect_true("()*? matched", false); }
+    };
+
+    // Zero-repeat group still registers capture slot
+    var r_zrep: libregx::regex::Regex = libregx::compile("(a){0}b") || on(_e) { return suite_report("torture", 1); };
+    bad = bad + expect_eq_int("(a){0}b capture_count", libregx::capture_count([bor]r_zrep), 1);
+
+    // Thousands-separator lookaround replacement
+    bad = bad + check_replace_all(
+        "(?<=\\d)(?=(\\d{3})+(?!\\d))",
+        "1234567890",
+        ",",
+        "1,234,567,890"
+    );
+    bad = bad + check_replace_all(
+        "(?<=\\d)(?=(\\d{3})+(?!\\d))",
+        "pop 1000000 and 42 and 98765",
+        ",",
+        "pop 1,000,000 and 42 and 98,765"
+    );
+
+    // Backreference backtracking, lookahead/lookbehind combinations
+    bad = bad + check_match("^(a|ab)\\1$", "abab", true);
+    bad = bad + check_match("^(.+)\\1$", "abcabc", true);
+    bad = bad + check_match("^(.+)\\1$", "aaaaa", false);
+    bad = bad + check_find("^(.+?)\\1+$", "ababab", "ababab");
+    bad = bad + check_find("\\b(\\w+)\\b(?=.*\\b\\1\\b)", "one two three two four", "two");
+    bad = bad + check_find("\\b(\\w+)\\b(?!.*\\b\\1\\b)", "a b a", "b");
+    bad = bad + check_find("(?=(a+))\\1b", "aaab", "aaab");
+    bad = bad + check_find("(a+)(?=\\1)", "aaaa", "aa");
+    bad = bad + check_find("(?<!\\w)cat(?!\\w)", "scatter cat! catalog", "cat");
+    bad = bad + check_match("^(a++|a+)a$", "aaa", true);
+    bad = bad + check_match("^(?>a+|b+)a$", "aaa", false);
+    bad = bad + check_match("^(?>a+|b+)a$", "ba", true);
+    bad = bad + check_find("((?<=a)b|c)+", "xabccy", "bcc");
+
+    // Unicode Kelvin sign, long-s, Greek, Cyrillic, emoji, case-folding in classes
+    var kelvin: str = libregx::utf8::encode_cp(8490);
+    var long_s: str = libregx::utf8::encode_cp(383);
+    bad = bad + check_match("(?i)k", kelvin, true);
+    bad = bad + check_match("(?i)" + kelvin, "k", true);
+    bad = bad + check_match("(?i)[k]", kelvin, true);
+    bad = bad + check_match("(?i)[" + kelvin + "]", "k", true);
+    bad = bad + check_match("(?i)[^k]", kelvin, false);
+    bad = bad + check_match("(?i)s", long_s, true);
+    bad = bad + check_match("(?i)[s]", long_s, true);
+    bad = bad + check_match("(?i)[" + long_s + "]", "S", true);
+    bad = bad + check_match("(?i)москва", "МОСКВА", true);
+    bad = bad + check_find("(?i)[α-ω]+", "ΑΒΓΔ", "ΑΒΓΔ");
+    bad = bad + check_find("🦀{2,3}", "x🦀🦀🦀y", "🦀🦀🦀");
+    bad = bad + check_find("\\büber\\b", "das über-wort", "über");
+
+    // Escaped class characters, verbose class literals, unclosed \Q, empty alts
+    bad = bad + check_match("^[a\\-z]+$", "a-z", true);
+    bad = bad + check_match("^[a\\-z]+$", "b", false);
+    bad = bad + check_match("^[\\[\\]\\\\]+$", "[]\\", true);
+    bad = bad + check_compile_err("[]");
+    bad = bad + check_compile_err("[^]");
+    bad = bad + check_find("(?x) [ #] + # space or hash\n x", " # #x", " # #x");
+    bad = bad + check_find("\\Q[a-z]+", "x[a-z]+y", "[a-z]+");
+    bad = bad + check_find("(a||b)", "x", "");
+    bad = bad + check_find("|", "ab", "");
+
+    // DFA >512 states transparent fallback to PikeVM
+    var dfa_txt: str = std::strn::repeat("aaaaaaaaaaaaaaaaaaaaaabbbbbbbbbbbb", 8);
+    bad = bad + check_match("a[ab]{10}b", dfa_txt, true);
+    bad = bad + check_match("a[ab]{10}z", dfa_txt, false);
+
+    // Large alternation, deep nesting, ReDoS n=50, and compile bomb limit
+    var[mut] alts: vec[str] = {};
+    var[mut] ai: int = 0;
+    while (ai < 300) {
+        alts.push("tok" + std::fmt::int_to_str(ai));
+        ai = ai + 1;
+    };
+    var big_alt: str = "\\b(?:" + std::strn::join(alts, "|") + ")\\b";
+    bad = bad + check_find(big_alt, "zzz tok299 zzz", "tok299");
+    bad = bad + check_match(std::strn::repeat("(", 120) + "ok" + std::strn::repeat(")", 120), "ok", true);
+    bad = bad + check_compile_err(std::strn::repeat("(", 220) + "a" + std::strn::repeat(")", 220));
+    bad = bad + check_compile_err("(a{100}){1000}");
+
+    var a50: str = std::strn::repeat("a", 50);
+    bad = bad + check_match(std::strn::repeat("a?", 50) + a50, a50, true);
+    bad = bad + check_match(std::strn::repeat("a?", 50) + a50, std::strn::repeat("a", 49), false);
+
+    // Zero-width split and replace on multi-byte UTF-8
+    bad = bad + check_replace_all("", "é中", "-", "-é-中-");
+    bad = bad + check_split("", "aé中", "|a|é|中|");
+    bad = bad + check_replace_all("a*", "bab", "X", "XbXXbX");
+
+    // CLI leading-hyphen and -- separator
+    var a_dash: vec[str] = { "test", "[-a]", "-a" };
+    var a_sep: vec[str] = { "test", "--", "-foo", "x-fooy" };
+    bad = bad + expect_eq_int("cli test text starting with dash", libregx::app::run_cli([bor]a_dash), 0);
+    bad = bad + expect_eq_int("cli test -- pattern starting with dash", libregx::app::run_cli([bor]a_sep), 0);
+
+    // NUL bytes in pattern and text
+    var nul: str = libregx::utf8::encode_cp(0);
+    bad = bad + check_match("a\\0b", "a" + nul + "b", true);
+    bad = bad + check_match("a\\x00b", "a" + nul + "b", true);
+    bad = bad + check_match("^[\\x00-\\x05]+$", nul + libregx::utf8::encode_cp(3), true);
+    bad = bad + check_match("[^\\x00]+", nul, false);
+
+    // Non-UTF-8-boundary start offset is rejected safely
+    var re_dot: libregx::regex::Regex = libregx::compile(".") || on(_e) { return suite_report("torture", 1); };
+    bad = bad + expect_true("is_match_at mid-utf8 false", not libregx::is_match_at([bor]re_dot, "éa", 1));
+    bad = bad + expect_true("is_match_at boundary 2 true", libregx::is_match_at([bor]re_dot, "éa", 2));
+    var mid_f: opt[libregx::regex::Match] = libregx::find_at([bor]re_dot, "éa", 1);
+    var[mut] mid_nil: bol = false;
+    when(mid_f) { on(_m) {} * { mid_nil = true; } };
+    bad = bad + expect_true("find_at mid-utf8 returns nil", mid_nil);
+
+    // Full match across backrefs, lookarounds, atomic, possessive
+    var r_fm_br: libregx::regex::Regex = libregx::compile("(a|ab)\\1") || on(_e) { return suite_report("torture", 1); };
+    bad = bad + expect_true("full_match backref abab", libregx::is_full_match([bor]r_fm_br, "abab"));
+    bad = bad + expect_true("full_match backref ababa false", not libregx::is_full_match([bor]r_fm_br, "ababa"));
+    var r_fm_lb: libregx::regex::Regex = libregx::compile("(?<=a)b") || on(_e) { return suite_report("torture", 1); };
+    bad = bad + expect_true("full_match bare lookbehind false", not libregx::is_full_match([bor]r_fm_lb, "ab"));
+    var r_fm_pos: libregx::regex::Regex = libregx::compile("a++b") || on(_e) { return suite_report("torture", 1); };
+    bad = bad + expect_true("full_match possessive a++b", libregx::is_full_match([bor]r_fm_pos, "aaab"));
+
+    // Lookbehind at pos 0, UTF-8 lookbehind, capture rollback, 12-group templates
+    bad = bad + check_find_span("(?<=a*)b", "b", 0, 1);
+    bad = bad + check_find_span("(?<=é+)x", "éééx", 6, 7);
+    bad = bad + check_find_span("(?<=..)z", "é中z", 5, 6);
+    bad = bad + check_replace_all("(?<=a)a", "aaaa", "X", "aXXX");
+    bad = bad + check_replace_all(
+        "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)",
+        "abcdefghijkl",
+        "$12-$11-$10-${1}0-$0",
+        "l-k-j-a0-abcdefghijkl"
+    );
+
+    var r_rb: libregx::regex::Regex = libregx::compile("(?:(?=(a))b|c)") || on(_e) { return suite_report("torture", 1); };
+    var rb_c: opt[libregx::regex::Captures] = libregx::captures([bor]r_rb, "ac");
+    when(rb_c) {
+        on(c) {
+            var g1: opt[libregx::regex::Match] = libregx::cap_get([bor]c, 1);
+            var[mut] rolled: bol = false;
+            when(g1) { on(_m) {} * { rolled = true; } };
+            bad = bad + expect_true("lookahead capture rolled back on branch fail", rolled);
+        }
+        * { bad = bad + expect_true("rollback pattern matched", false); }
+    };
+
+    // Pathological backtracker terminates cleanly under step limit
+    bad = bad + check_match("^(?=.*b)(a+)+b", std::strn::repeat("a", 30) + "c", false);
+    bad = bad + check_match("^(a+)+c\\1", std::strn::repeat("a", 30) + "b", false);
+
+    return suite_report("torture", bad);
+};
