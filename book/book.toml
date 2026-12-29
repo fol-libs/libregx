@@ -1,0 +1,28 @@
+[book]
+title = "libregx Documentation"
+authors = ["Trim Bresilla"]
+description = "Pure-FOL full regular expression engine with linear-time PikeVM, Lazy DFA, and bounded backtracker."
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+default-theme = "coal"
+preferred-dark-theme = "coal"
+git-repository-url = "https://github.com/fol-libs/libregx"
+edit-url-template = "https://github.com/fol-libs/libregx/edit/main/book/{path}"
+fold.enable = true
+fold.level = 1
+
+[output.html.search]
+enable = true
+limit-results = 40
+use-boolean-and = true
+boost-title = 2
+boost-hierarchy = 2
+boost-paragraph = 1
+expand = true
+heading-split-level = 3
