@@ -39,9 +39,9 @@ pro suite_replace_split(): int = {
         return suite_report("replace_split", 1);
     };
     var sn2: vec[str] = libregx::split_n([bor]re_sp, "one two three four", 2);
-    bad = bad + expect_eq_str("split_n 2", std::strn::join(sn2, "|"), "one|two three four");
+    bad = bad + expect_eq_str("split_n 2", std::strn::join([bor]sn2, "|"), "one|two three four");
     var sn1: vec[str] = libregx::split_n([bor]re_sp, "one two", 1);
-    bad = bad + expect_eq_str("split_n 1", std::strn::join(sn1, "|"), "one two");
+    bad = bad + expect_eq_str("split_n 1", std::strn::join([bor]sn1, "|"), "one two");
 
     // Escape round-trip
     var raw_lit: str = "a+b*c?(d)[e]{1,2}^$|\\.#-";

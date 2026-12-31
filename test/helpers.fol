@@ -98,7 +98,7 @@ pro check_find_all(pat: str, text: str, want_joined: str): int = {
     var[mut] parts: vec[str] = {};
     var[mut] i: int = 0;
     while (i < .len(ms)) { parts.push(ms[i].text); i = i + 1; };
-    var got: str = std::strn::join(parts, "|");
+    var got: str = std::strn::join([bor]parts, "|");
     return expect_eq_str("find_all '" + pat + "' on '" + text + "'", got, want_joined);
 };
 
@@ -117,7 +117,7 @@ pro check_split(pat: str, text: str, want_joined: str): int = {
         return 1;
     };
     var parts: vec[str] = libregx::split([bor]re, text);
-    var got: str = std::strn::join(parts, "|");
+    var got: str = std::strn::join([bor]parts, "|");
     return expect_eq_str("split '" + pat + "'", got, want_joined);
 };
 

@@ -100,7 +100,7 @@ pro suite_torture(): int = {
         alts.push("tok" + std::fmt::int_to_str(ai));
         ai = ai + 1;
     };
-    var big_alt: str = "\\b(?:" + std::strn::join(alts, "|") + ")\\b";
+    var big_alt: str = "\\b(?:" + std::strn::join([bor]alts, "|") + ")\\b";
     bad = bad + check_find(big_alt, "zzz tok299 zzz", "tok299");
     bad = bad + check_match(std::strn::repeat("(", 120) + "ok" + std::strn::repeat(")", 120), "ok", true);
     bad = bad + check_compile_err(std::strn::repeat("(", 220) + "a" + std::strn::repeat(")", 220));
