@@ -2,7 +2,7 @@ pro[] build(): non = {
     var build = .build();
     build.meta({
         name = "libregx",
-        version = "0.1.0",
+        version = "0.2.0",
         kind = "lib",
         description = "Pure-FOL full regular expression engine",
         license = "MIT",

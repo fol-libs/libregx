@@ -1,6 +1,6 @@
 // Top-level libregx library facade.
 
-con[exp] VERSION: str = "0.1.0";
+con[exp] VERSION: str = "0.2.0";
 
 fun[exp] default_options(): regex::Options = {
     return regex::default_options();

@@ -8,7 +8,7 @@ This reference catalogs every exported constant, record type, function (`fun[exp
 
 ### Constants
 
-- `VERSION: str` — `"0.1.0"`
+- `VERSION: str` — `"0.2.0"`
 
 ### Compilation & Errors
 
@@ -268,7 +268,7 @@ In addition to backing every routine re-exported by `src/lib.fol`, `libregx::reg
 
 ## `libregx::app` (`src/app/lib.fol`)
 
-- `con VERSION: str` — `"0.1.0"`
+- `con VERSION: str` — `"0.2.0"`
 - `fun version_text(): str`
 - `fun help_text(): str`
 - `pro run_cli(args[bor]: vec[str]): int`

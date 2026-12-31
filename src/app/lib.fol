@@ -2,7 +2,7 @@
 
 use std: pkg = {"std"};
 
-con[exp] VERSION: str = "0.1.0";
+con[exp] VERSION: str = "0.2.0";
 
 con EXIT_OK: int = 0;
 con EXIT_NOMATCH: int = 1;

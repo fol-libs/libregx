@@ -20,7 +20,7 @@ If you use `direnv`, allow the environment in the repository root to load the fl
 
 ## Package Manifest (`build.fol`)
 
-`build.fol` declares `libregx` (`version = "0.1.0"`, `kind = "lib"`, `license = "MIT"`) with only FOL's internal standard library (`std`) as a dependency. All targets use `fol_model = "memo"`:
+`build.fol` declares `libregx` (`version = "0.2.0"`, `kind = "lib"`, `license = "MIT"`) with only FOL's internal standard library (`std`) as a dependency. All targets use `fol_model = "memo"`:
 
 | Artifact / Export | Type | Root | Description |
 | :--- | :--- | :--- | :--- |
@@ -57,7 +57,7 @@ Run `oslo make` in the `libregx` root to list available recipes. The primary rec
 | `oslo make compile` | `c` | Run `clean` followed by `build` |
 | `oslo make install` | — | Build and install `.fol/install/bin/libregx` to `$PREFIX/bin/libregx` (default `PREFIX=$HOME/.local`) |
 | `oslo make uninstall` | — | Remove `$PREFIX/bin/libregx` |
-| `oslo make version` | — | Print the resolved package version (`libregx v0.1.0`) |
+| `oslo make version` | — | Print the resolved package version (`libregx v0.2.0`) |
 | `oslo make changelog` | — | Regenerate `CHANGELOG.md` using `git-cliff` |
 | `oslo make release` | — | Tag/cut a release using `git-rel` (`--type patch\|minor\|major\|M.m.p`) |
 
