@@ -51,5 +51,5 @@ Unanchored searches scan forward with `vm::find_candidate` to skip non-matching 
 
 ## Version & License
 
-- **Current Version:** `0.2.0` (`libregx::VERSION`)
+- **Current Version:** `0.2.1` (`libregx::VERSION`)
 - **License:** MIT
